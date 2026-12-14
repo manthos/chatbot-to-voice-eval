@@ -17,7 +17,7 @@ local one unless you also pass `--allow-remote`.
 Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone <this repository> && cd chatbot-to-voice-eval
+git clone https://github.com/manthos/chatbot-to-voice-eval && cd chatbot-to-voice-eval
 uv sync
 uv sync --extra chart      # only for `speakeval chart`
 ```
