@@ -18,6 +18,12 @@ class Turn:
     text: str
     language: str | None = None
     elements: tuple[dict[str, Any], ...] = ()
+    role: str = "assistant"
+    user_text: str = ""  # the user message(s) immediately before this turn
+    # (start, end) offsets into `text` of each merged assistant message, and the
+    # 1-based source line each one came from; both are aligned with each other.
+    message_spans: tuple[tuple[int, int], ...] = ()
+    line_numbers: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -25,7 +31,7 @@ class Context:
     """What a metric may see besides the turn itself."""
 
     turns: tuple[Turn, ...] = ()  # all assistant turns of the conversation
-    user_texts: tuple[str, ...] = ()
+    user_texts: tuple[str, ...] = ()  # aligned with `turns`
     config: dict[str, Any] = field(default_factory=dict)
 
 

@@ -60,8 +60,16 @@ def test_score_range():
         MetricResult(score=1.5)
 
 
-def test_builtins_empty():
-    assert len(default_registry()) == 0
+def test_builtins_are_the_rule_metrics():
+    reg = default_registry()
+    assert reg.ids() == [
+        "markup",
+        "rich_elements",
+        "structure",
+        "urls_and_codes",
+        "visual_references",
+    ]
+    assert {reg.get(i).kind for i in reg.ids()} == {"rule"}
 
 
 def test_load_directory(tmp_path):
