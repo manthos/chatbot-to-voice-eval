@@ -4,8 +4,8 @@
 chatbot-to-voice-eval is an offline CLI that scores saved chatbot or text-agent answers for
 speakability before the agent becomes a voice agent: log in; scores, report and a suggested
 voice-prompt addendum out. It also compares a log before and after a change to the agent, with a
-check that the facts survived. Offline means no network by default: only `run --judge` and
-`compare --judge` talk to a model, a local one unless `--allow-remote` is given. It complements
+check that the facts survived. Offline means no network by default: only `run --judge`, `compare --judge` and
+`guard-check` (unless `--rules-only`) talk to a model, a local one unless `--allow-remote` is given. It complements
 live voice-agent benchmarks such as EVA-Bench, and no endorsement by or affiliation with any
 benchmark or its authors is implied.
 
@@ -44,6 +44,11 @@ uv run speakeval compare before.jsonl after.jsonl --judge
                                          # judges for both logs and a model fact check per pair
 uv run speakeval export-replay before.jsonl --out questions.jsonl
                                          # the user messages, ready for your own replay script
+uv run speakeval guard-check --config run.toml
+                                         # the guard on synthetic pairs with a known answer, rules
+                                         # and the model of [llm]: false alarms, misses, failures
+uv run speakeval guard-check --rules-only
+                                         # the same with the rules only (no model, offline)
 ```
 
 ## File map
@@ -74,8 +79,13 @@ uv run speakeval export-replay before.jsonl --out questions.jsonl
 - `src/speakability_eval/compare.py`: `compare`: pairing, per-metric and turn deltas, spoken
   seconds, newly flagged turns, the guard section, console text
 - `src/speakability_eval/guard.py`: correctness guard, rules (facts that disappeared, appeared or
-  changed); `spoken_forms.py` reads numbers, quantities, times and dates in written and spoken
-  forms for it; `guard_judge.py` is the model check of a pair (`compare --judge`)
+  changed), the link diff, and the lookups the model check uses (`quote_in_text`,
+  `quotes_equivalent`); `spoken_forms.py` reads numbers, quantities, times and dates in written
+  and spoken forms for it; `guard_judge.py` is the model check of a pair (`compare --judge`):
+  prompt, reply parsing, the code checks on every finding, and `check_pair` (rules plus model
+  for one pair, used by `compare` and `guard-check`)
+- `src/speakability_eval/guard_check.py`: `guard-check`: the synthetic pairs (equivalent
+  rewrites and real changes, built so the answer is known), the run and the console text
 - `src/speakability_eval/replay.py`: `export-replay`
 - `src/speakability_eval/cli.py`: `speakeval` entry point
 - `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests
@@ -86,7 +96,9 @@ uv run speakeval export-replay before.jsonl --out questions.jsonl
   `test_conversation_judges.py` the two conversation judges with `fakes.ScriptedJudgeClient`
   (and the real client over a scripted transport); `test_spoken_forms.py`, `test_guard.py`,
   `test_guard_judge.py`, `test_addendum.py`, `test_replay.py` and `test_compare.py` cover the
-  compare feature (`fakes.CompareFake` serves the judges and the fact check); `conftest.py`
+  compare feature (`fakes.CompareFake` serves the judges and the fact check);
+  `test_guard_check.py` covers the synthetic pairs and the command, `test_failure_reporting.py`
+  the failed-call lines and the timeout; `conftest.py`
   blocks sockets
 - `examples/sample.jsonl`: synthetic log; `examples/before.jsonl` and `examples/after.jsonl`: the
   same conversations before and after a change (one fixed turn, one newly flagged, one planted
@@ -171,8 +183,8 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   `stop_lag_seconds`. `[llm]` (used only by `--judge`): `base_url` (default
   `http://localhost:11434/v1`), `model` (`qwen3:4b-instruct`), `api_key_env` (the NAME of an environment
   variable; a value that is not a valid variable name is rejected; default none), `reasoning_effort` (`none`; also
-  minimal, low, medium, high, or `""` to omit), `timeout_seconds` (120), `retries` (2),
-  `max_calls` (200), `cache_dir` (`.speakeval-cache`, `""` turns it off), `context_tokens`
+  minimal, low, medium, high, or `""` to omit), `timeout_seconds` (unset: 300 for a local endpoint, 120 for a remote one; `llm.effective_timeout()`),
+  `retries` (2), `max_calls` (200), `cache_dir` (`.speakeval-cache`, `""` turns it off), `context_tokens`
   (4096; the server's context window, see "Ollama context size"). Rule and simulation metrics
   run by default; with `--judge` the two judge metrics do too. Judge metric ids in
   `metrics.enabled` without `--judge` are an error (exit 2).
@@ -272,7 +284,9 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   reason: `timeout`, `connection_error`, `http_<status>`, `parse_error` (no JSON, or not the
   expected shape), `empty_reply`, `bad_response` (not a chat-completions body),
   `prompt_truncated`, `over_cap`, `endpoint_down`. The counts add up to `failures`. They are in
-  `report["judge"]["failure_reasons"]` and on the console.
+  `report["judge"]["failure_reasons"]` and on the console of `run` and of `compare` (for each
+  log and for the fact check), which also says how many calls timed out, after how many seconds
+  (`report["judge"]["timeout_seconds"]`), and to raise `llm.timeout_seconds`.
 - Prompt size: the client reads `usage.prompt_tokens`. A caller may pass `check_tokens`;
   `llm.check_prompt_tokens` raises `LLMTruncatedError` (reason `prompt_truncated`) when the count
   is at least 95% of `context_tokens` (the window is full: the server cut the prompt or left no
@@ -352,6 +366,14 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   the turns that had any member and lists the other wordings under `similar_lines`. Equal counts
   keep the order the lines were first met. No two built-in lines are near-duplicates (a test
   checks it), so merging matters for custom metrics and reworded lines.
+- A general line is dropped when a more specific line that covers it is also there
+  (`addendum.COVERED_BY`, applied after merging): the speakability judge's "Write plain spoken
+  sentences only: no markdown, symbols, JSON or emoji." goes when the markup metric's markdown
+  line is present, and the entry that stays lists it under `covers`. The pair is declared, not
+  worked out from word overlap: overlap rules dropped parallel lines about different things
+  (an email address and a link, units and amounts) when tried on all built-in lines. The
+  speakability judge's other line, about a term given with its translation, is not covered by
+  any rule metric and stays. A custom metric's lines are never dropped this way.
 - `report["suggested_voice_prompt"]` is this list. `--addendum FILE` (on `run` and `compare`)
   writes it as text, one `- line` per line, most frequent first, and replaces the file. For
   `compare` the lines come from the after log (what is still suggested); the JSON says so in
@@ -377,7 +399,8 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   side leaves the pair out of its row and a warning says how many.
 - Per metric (`per_metric`): paired turns, flagged before and after, shares, `delta` (after
   minus before, so negative is better), and the paired counts `fixed`, `newly_flagged`,
-  `unchanged` (of which `unchanged_flagged`), plus `fixed_with_fact_change`. Overall
+  `unchanged` (of which `unchanged_flagged`), plus `fixed_with_fact_change` (see "Correctness
+  guard" for which findings count in which figure). Overall
   (`flagged_turns`): the same over pairs with at least one metric scored on both sides, a turn
   being flagged when any such metric is under its threshold; `not_comparable` pairs (an empty
   answer, say) are counted apart. With `--judge`, `flagged_turns_with_judges` adds the judge
@@ -388,7 +411,9 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
 - `newly_flagged_turns`: turns flagged after and not before, with the metrics that changed and
   their scores, the before and after text excerpts and the guard status; a turn newly flagged
   only by a judge is marked `only_with_judges`. `fixed_turns` and
-  `fixed_with_fact_change_turns` list the others.
+  `fixed_with_fact_change_turns` list the others (the view without judges, guard rules only);
+  with `--judge`, `fixed_with_fact_change_turns_with_judges` lists the turns fixed in the view
+  with judges that a rule or the model suspects (null without `--judge`).
 - Every report says: "Scores are diagnostic and not validated against human listeners." and the
   compare notice: one run on each side shows no causal effect, and replaying the same user
   messages against a changed agent only approximates multi-turn behaviour. A warning says when
@@ -399,6 +424,13 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   no score, no flagged share and no delta. Its single effect is that a paired turn it marks
   `suspected` is not counted as fixed: it goes to `fixed_with_fact_change` (overall and per
   metric) instead of `fixed`. `undetermined` never blocks a fix.
+- Which findings count where: the figures without judges (`flagged_turns`, the per-metric rows
+  of rule and simulation metrics, `fixed_turns`, `fixed_with_fact_change_turns`) read the rules
+  of the guard only, so they are deterministic and the same with or without `--judge`. The
+  model's findings count only in `flagged_turns_with_judges`, in the rows of judge metrics and
+  in `fixed_with_fact_change_turns_with_judges`. Each pair has `rules_status` (rules alone) and
+  `status` (rules or model suspected); the report has `rules_only_pairs` next to the combined
+  counts, and the console says the figures without judges use the rules only.
 - Rules (`guard.py`, always on): numbers and quantities, clock times, dates, codes (long digit
   groups such as phone numbers), negations and conditions that disappeared, appeared or changed
   between the two texts. Written and spoken forms agree (`spoken_forms.py`): `14:30`, `2:30 pm`
@@ -423,16 +455,66 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   `identical` when the texts are equal up to whitespace (nothing is compared or sent to a model).
   Pairs without a common metric are still checked (an answer that vanished is the point).
 - With `--judge`: `guard_judge.FactCheckJudge` asks the model, for each pair whose text
-  differs, whether key facts are missing, changed or added (reply `facts_preserved`, `missing`,
-  `changed`, `added`, `reason`), through the same client, redaction, cache and call cap as the
-  other judges. A reply that says not preserved or lists any fact makes the pair `suspected`; a
-  failed or unparsable call leaves it unchecked (`model_unchecked`, counted by reason in
-  `judge.correctness_guard.failure_reasons`). The model only adds suspicion: it never clears a
-  finding of the rules. An identical (question, before, after) is sent once. The prompt is this
-  project's own wording, not a vendored one; its notice says the checks are not validated.
+  differs, for the key facts that are missing, changed or added, through the same client,
+  redaction, cache and call cap as the other judges. The prompt (this project's own wording, not
+  a vendored one) says that formatting, a list turned into a sentence, reordered or reworded
+  sentences, rounding words, left-out or added links and email addresses, and equivalent
+  written or spoken forms of numbers, dates and times (`14:30` and `two thirty p.m.`) are not
+  changes, and asks for each finding as `{"change": missing|changed|added, "fact",
+  "before_quote", "after_quote"}` with quotes copied exactly from the answers ("missing" quotes
+  before, "added" quotes after, "changed" both), reply `{"facts_preserved", "findings",
+  "reason"}`. A single unusable entry is dropped and counted (`malformed`); an older reply
+  shape (lists of strings) has no quotes, so none of it stands.
+- The code then checks every finding (`guard_judge.judge_finding`) and discards, with a reason
+  counted in `judge.correctness_guard.findings_discarded`: `no_quote` (a required quote is
+  empty), `link` (a quote holds a URL or email address, or the fact names a link; links are
+  not facts), `quote_not_found` (a quote is not in the answer it is about: compared word by
+  word, ignoring case, markup and punctuation, with `...` joining parts), `equivalent_form`
+  (the number, quantity, time, date or code of the quote is in the other answer in another
+  written or spoken form, and so are the words around it, or the two quotes of a "changed"
+  finding hold the same values and the same words around them) and `reworded` (no value, and
+  every content word of the quote is in the other answer). A quote with a negation or condition
+  is never discarded as equivalent or reworded, and neither is one whose other words differ
+  ("Dr. Patel ... room 4" and "Dr. Nguyen ... room four": the number agrees, the name does not).
+- A pair is suspected by the model only when a finding is left; "not preserved" with no finding
+  left does not count (`unsupported_claim_pairs`). A failed or unparsable call leaves it
+  unchecked (`model_unchecked`, counted by reason in `judge.correctness_guard.failure_reasons`).
+  The model only adds suspicion: it never clears a finding of the rules. An identical
+  (question, before, after) is sent once. The model notice says the checks are not validated.
+  `judge.correctness_guard` also has `findings_kept` and `unsupported_claim_pairs`.
+- Links: removed and added links and email addresses (lower case, without scheme or `www.`)
+  are reported per pair (`links`) and in `correctness_guard.link_changes`, and the console says
+  how many pairs lost or gained one. They change no status and block no fix.
 - Report: `pairs` and counts by status, `suspected_by` (rules, model, both), `findings_by_kind`,
   and `turns` (every suspected or undetermined pair, suspected first, with its findings, the
-  model's answer and both excerpts). The console prints the first ten.
+  model's findings with their quotes, and both excerpts). The console prints the first ten.
+
+## `guard-check`
+- `speakeval guard-check [--config FILE] [--out FILE] [--allow-remote] [--rules-only]`: runs the
+  guard on the pairs of `guard_check.build_pairs()` and prints false alarms, misses and failures
+  for three views: the rules alone, the model alone (after the code checks) and both together
+  (what `compare --judge` does). The model is the one in `[llm]` of the config, local unless
+  `--allow-remote`; calls are cached and capped like any other. `--rules-only` builds no client.
+- The pairs are made, not labelled: each frame is one sentence with one fact. An `equivalent`
+  pair writes the same fact two ways (14 values: time, distance, duration, money, dates, phone
+  number, percent, weight, period, temperature, hours, flight) or rewrites the answer for the
+  ear with every fact kept (a list turned into a sentence, markdown and emoji removed, a link or
+  email address left out, a table turned into a sentence, reordered sentences, contractions,
+  filler). A `changed` pair has one difference from its partner: another value, a step dropped
+  or added, a warning or condition dropped or added, a yes turned into a no (with and without a
+  negation word), a name, place, direction or item swapped, an option dropped. At least ten of
+  each; ids start `same_` or `changed_`.
+- A false alarm is an equivalent pair suspected, a miss a changed pair not suspected, a failure a
+  pair whose model call failed (not counted as a false alarm or a miss; in the combined view
+  the rules' verdict stands). The rules alone have no false alarm on these pairs (a test checks
+  it) and are expected to miss what is not a number, time, date, code, negation or condition
+  (names, places, directions, items, a step dropped without a number): that is for the model.
+- Output: the table, the false alarms and misses of the combined view with both texts, the
+  rules' findings and the model's findings with quotes, and the model's call, cache, failure
+  and discard counts (`report["judge"]`). Exit 0 when the check ran, 2 on bad input, a refused
+  endpoint, an unwritable output, or when the model checked no pair at all.
+- It measures the guard on these pairs with one small model, at temperature 0: not on real
+  conversations, and not comparable across models.
 
 ## `export-replay`
 - `speakeval export-replay LOG [--out FILE]` (standard output without `--out`): one JSON object
@@ -510,6 +592,17 @@ prompts the server cuts.
   the wrong-takeaway judge can only add flags: the offline result stays deterministic.
 - `compare --judge` builds a client per log (and one for the fact check) instead of sharing one,
   so a call cap or an endpoint failure during the first log cannot starve the second.
+- The figures without judges read only the rules of the guard, so a model that invents a change
+  cannot move a deterministic figure; the model counts in the figures with judges only.
+- A model finding must be quoted and the code checks the quote: a small model that says "not
+  preserved" with nothing to show is not believed, and a quote cannot hide a changed name
+  behind an equal number (the words around a value must agree too). Links are reported apart.
+- The guard check builds its answers instead of labelling them, so it can be rerun with any model
+  and no human judgement enters; the cost is that the pairs are simple and few.
+- A general addendum line is dropped only when a declared more specific line is present
+  (`COVERED_BY`), not by word overlap, which also removed parallel lines.
+- The default timeout is longer for a local endpoint (300 s) than for a remote one (120 s): a
+  local model loads on the first call and may read a long prompt slowly.
 - Near-duplicate voice-prompt lines are merged by word overlap, not meaning: cheap, explainable
   and conservative; two lines that say the same thing in different words both stay.
 
@@ -561,7 +654,9 @@ prompts the server cuts.
   that keeps one negation elsewhere in the same context can pass; a rewording can be flagged.
   Equivalence across systems (km and miles) is only recognised within 10%.
 - The model fact check is one small model's opinion, not validated against human reviewers or
-  other models, and it can invent or miss a change. Redaction before `--allow-remote` is as
+  other models, and it can invent or miss a change. The code checks catch invented quotes, links,
+  and values or words that are in the other answer; they cannot catch an invented change whose
+  quotes are real and whose words differ (a reworded sentence quoted whole). Redaction before `--allow-remote` is as
   heuristic here as for the other judges; the cache can hold fragments of both answers.
 
 ## Open questions
@@ -574,4 +669,6 @@ prompts the server cuts.
 - Is a human listening study feasible to calibrate the scores?
 - How should a compare over many runs per side (to see the model's own variation) be reported?
 - Should the guard learn names and imperative steps, or is the model check the right place?
+  (`guard-check` shows which of its pairs the rules miss; which models close the gap is open.)
+- How many and which synthetic pairs make the guard check trustworthy for choosing a model?
 - What stop lag and which cut points match real voice stacks and listeners?

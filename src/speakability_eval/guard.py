@@ -21,7 +21,7 @@ Whatever it does not recognise is not compared.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import spoken_forms as sf
@@ -187,6 +187,9 @@ class Facts:
     stems: set[str]  # every content word of the text
     # (content words, negative-meaning words) of the sentences that have such a word
     negative_sentences: list[tuple[set[str], set[str]]]
+    # content words left once every number, quantity (unit included), time, date and code is
+    # taken out: what the text says around its values
+    rest_stems: set[str] = field(default_factory=set)
 
 
 def _clean(text: str) -> str:
@@ -287,6 +290,10 @@ def extract(text: str) -> Facts:
     times, rest = sf.clock_times(rest)
     codes, rest = _codes(rest)
     quantities = sf.quantities(rest)
+    residual = rest
+    for q in quantities:
+        residual = _blank(residual, q.start, q.end)
+    rest_stems = {_stem(t) for toks in _sentences(residual) for t in toks if _is_content(t)}
     sentences = _sentences(cleaned)
     negations, conditions = _cues(sentences)
     stems: set[str] = set()
@@ -297,7 +304,9 @@ def extract(text: str) -> Facts:
         markers = {_stem(t) for t in toks if t in _NEGATIVE_MEANING}
         if markers:
             negative.append((sent, markers))
-    return Facts(quantities, times, date_refs, codes, negations, conditions, stems, negative)
+    return Facts(
+        quantities, times, date_refs, codes, negations, conditions, stems, negative, rest_stems
+    )
 
 
 # --- comparing -----------------------------------------------------------------------------
@@ -483,6 +492,91 @@ def _compare_cues(kind: str, mine: Facts, theirs: Facts) -> list[Finding]:
         status, note = _judge_cue(cue, mine, "appeared")
         out.append(Finding(kind, "appeared", status, None, cue.text, note))
     return out
+
+
+# --- links, and the facts of a quote ------------------------------------------------------
+
+_LINK_END = ".,;:!?)]}>'\""
+
+
+def links(text: str) -> list[str]:
+    """The web addresses and email addresses in a text, lower case and without the scheme, in
+    order of appearance and without repeats. They are not facts for the guard: a voice agent
+    should not read them out, so a lost or added link is reported apart."""
+    found: dict[str, None] = {}
+    for m in sorted((*_URL.finditer(text), *_EMAIL.finditer(text)), key=lambda m: m.start()):
+        link = m.group().strip(_LINK_END).lower()
+        link = re.sub(r"^(?:https?://)?(?:www\.)?", "", link).rstrip("/")
+        if link:
+            found.setdefault(link)
+    return list(found)
+
+
+def compare_links(before: str, after: str) -> dict[str, list[str]]:
+    """Links that the rewrite dropped or added (`removed`, `added`)."""
+    b, a = links(before), links(after)
+    return {"removed": [x for x in b if x not in a], "added": [x for x in a if x not in b]}
+
+
+def has_link(text: str) -> bool:
+    return bool(_URL.search(text) or _EMAIL.search(text))
+
+
+def _facts_missing_from(mine: Facts, theirs: Facts) -> list[str] | None:
+    """The numbers, quantities, times, dates and codes of `mine` that `theirs` lacks in any
+    form (None when `mine` has none of them). Written and spoken forms agree."""
+    values = len(mine.quantities) + len(mine.times) + len(mine.dates) + len(mine.codes)
+    if not values:
+        return None
+    out = [
+        q.text for q in mine.quantities if not any(_same_amount(q, o) for o in theirs.quantities)
+    ]
+    out += [t.text for t in mine.times if not any(sf.same_time(t, o) for o in theirs.times)]
+    out += [d.text for d in mine.dates if not any(sf.same_date(d, o) for o in theirs.dates)]
+    out += [
+        text
+        for digits, text in mine.codes
+        if not any(_same_code(digits, o) for o, _ in theirs.codes)
+    ]
+    return out
+
+
+def quote_in_text(quote: str, text: str) -> str | None:
+    """Is everything a quote says also in `text`, perhaps worded or written differently?
+
+    "values": its numbers, quantities, times, dates and codes are there in some form and the
+    words around them too ("5 km" and "five kilometers away"); "words": it holds no value and
+    all its content words are there. A negation or a condition in the quote is never taken as
+    covered, nor is a quote with a value or word that the text lacks. None: not covered."""
+    q, t = extract(quote), extract(text)
+    if q.negations or q.conditions:
+        return None
+    gone = _facts_missing_from(q, t)
+    if gone:
+        return None
+    if not q.rest_stems <= t.stems:
+        return None
+    if gone is not None:
+        return "values"
+    return "words" if q.rest_stems else None
+
+
+def quotes_equivalent(quote_a: str, quote_b: str) -> str | None:
+    """Do two quotes say the same, whichever way their values are written? "values" when both
+    hold the same numbers, quantities, times, dates and codes and the same words around them;
+    "words" when neither holds a value and the words are the same. A negation or condition
+    in one and not the other, a value on one side only, or any other word makes them differ."""
+    a, b = extract(quote_a), extract(quote_b)
+    if bool(a.negations) != bool(b.negations) or bool(a.conditions) != bool(b.conditions):
+        return None
+    if a.rest_stems != b.rest_stems:
+        return None
+    gone_a, gone_b = _facts_missing_from(a, b), _facts_missing_from(b, a)
+    if gone_a is None and gone_b is None:
+        return "words" if a.rest_stems else None
+    if gone_a is None or gone_b is None or gone_a or gone_b:
+        return None
+    return "values"
 
 
 def same_text(before: str, after: str) -> bool:

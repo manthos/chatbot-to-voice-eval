@@ -16,12 +16,12 @@ seconds = [2, 4, 6, 10]   # cut after this much estimated speech
 word_boundaries = false   # also cut after every word
 stop_lag_seconds = 0.8    # words still spoken after the interruption
 
-[llm]                     # only used by `speakeval run --judge`
+[llm]                     # used by `--judge` (run, compare) and by `guard-check`
 base_url = "http://localhost:11434/v1"   # any OpenAI-compatible chat endpoint
 model = "qwen3:4b-instruct"   # a non-thinking model; plain qwen3:4b always thinks
 api_key_env = "MY_API_KEY"   # NAME of an environment variable holding the key; default none
 reasoning_effort = "none"    # none, minimal, low, medium, high, or "" to omit the parameter
-timeout_seconds = 120
+timeout_seconds = 300     # per reply; default 300 for a local endpoint, 120 for a remote one
 retries = 2               # extra attempts after the first
 max_calls = 200           # requests per run, retries included; cache hits are free
 cache_dir = ".speakeval-cache"   # git-ignored; "" turns the cache off

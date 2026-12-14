@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from fakes import CompareFake, entries, fact_check
+from fakes import CompareFake, entries, fact_check, finding
 from speakability_eval import cli, guard
 from speakability_eval.compare import (
     COMPARE_NOTICE,
@@ -380,7 +380,7 @@ def test_the_model_fact_check_can_only_add_suspicion():
     def guard_fn(payload):
         assert set(payload) == {"question", "before", "after"} and payload["question"] == "q"
         if payload["after"].startswith("Unplug it, then"):
-            return fact_check(False, missing=["wait half a minute"])
+            return fact_check(finding("missing", "wait a moment", before="wait a moment"))
         return fact_check()
 
     r = compare(before, after, judged_config(), client_factory=factory(guard_fn, made=made))
@@ -389,27 +389,41 @@ def test_the_model_fact_check_can_only_add_suspicion():
     assert g["model_checked"] is True and g["model_notice"]
     assert g["suspected_pairs"] == 1 and g["suspected_by"] == {"rules": 0, "model": 1, "both": 0}
     (t,) = g["turns"]
-    assert t["conversation_id"] == "b" and t["model"]["missing"] == ["wait half a minute"]
-    assert "model: missing wait half a minute" in format_comparison(r)
+    assert t["conversation_id"] == "b" and t["model"]["missing"] == ["wait a moment"]
+    assert 'model: missing wait a moment ("wait a moment")' in format_comparison(r)
     assert len(made[2].payloads) == 2 and made[0].payloads == [] and made[1].payloads == []
     assert r["judge"]["correctness_guard"]["pairs_checked"] == 2
     assert r["judge"]["before"]["model"] == "fake-model" and r["judge"]["after"]["calls"] >= 1
     assert r["flagged_turns_with_judges"] is not None
 
 
-def test_a_model_suspicion_blocks_a_fix_but_rules_stay_in_charge_of_the_rest():
+def test_a_model_suspicion_only_counts_in_the_figures_with_judges():
     before = one(MARKUP)
     after = one(CLEAN)
-    r = compare(
-        before,
-        after,
-        judged_config(),
-        client_factory=factory(lambda p: fact_check(False, changed=["the steps"])),
-    )
-    assert r["flagged_turns"]["fixed"] == 0 and r["flagged_turns"]["fixed_with_fact_change"] == 1
+    claim = fact_check(finding("changed", "the wait", "Wait", "wait a moment"))
+    r = compare(before, after, judged_config(), client_factory=factory(lambda p: claim))
+    # without judges the turn is fixed: only the rules of the guard count there
+    assert r["flagged_turns"]["fixed"] == 1 and r["flagged_turns"]["fixed_with_fact_change"] == 0
+    assert r["per_metric"]["markup"]["fixed"] == 1
+    assert r["per_metric"]["markup"]["fixed_with_fact_change"] == 0
+    assert [t["conversation_id"] for t in r["fixed_turns"]] == ["c"]
+    assert r["fixed_with_fact_change_turns"] == []
+    # with judges the model's finding stops it counting as fixed
+    wj = r["flagged_turns_with_judges"]
+    assert wj["fixed"] == 0 and wj["fixed_with_fact_change"] == 1
+    assert [t["conversation_id"] for t in r["fixed_with_fact_change_turns_with_judges"]] == ["c"]
+    assert r["fixed_with_fact_change_turns_with_judges"][0]["guard_with_judges"] == "suspected"
+    assert r["fixed_turns"][0]["guard"] == "ok"
+    # the guard section shows both views
+    g = r["correctness_guard"]
+    assert g["suspected_pairs"] == 1 and g["rules_only_pairs"]["suspected"] == 0
+    assert "The figures above without judges use the rules only." in format_comparison(r)
     calm = compare(before, after, judged_config(), client_factory=factory(lambda p: fact_check()))
-    assert calm["flagged_turns"]["fixed"] == 1
-    # the model never clears a rule finding
+    assert calm["flagged_turns"]["fixed"] == 1 and calm["flagged_turns_with_judges"]["fixed"] == 1
+    assert calm["fixed_with_fact_change_turns_with_judges"] == []
+
+
+def test_a_rule_finding_blocks_a_fix_in_both_views_and_the_model_never_clears_it():
     rule = compare(
         one(MARKUP + " Wait 30 seconds."),
         one("Wait 40 seconds."),
@@ -417,6 +431,17 @@ def test_a_model_suspicion_blocks_a_fix_but_rules_stay_in_charge_of_the_rest():
         client_factory=factory(lambda p: fact_check()),
     )
     assert rule["flagged_turns"]["fixed_with_fact_change"] == 1
+    assert rule["flagged_turns_with_judges"]["fixed_with_fact_change"] == 1
+
+
+def test_a_model_claim_with_a_quote_that_is_not_in_the_answer_changes_nothing():
+    claim = fact_check(finding("missing", "the 30 day limit", before="within 30 days"))
+    r = compare(one(MARKUP), one(CLEAN), judged_config(), client_factory=factory(lambda p: claim))
+    assert r["flagged_turns_with_judges"]["fixed"] == 1
+    assert r["correctness_guard"]["suspected_pairs"] == 0
+    j = r["judge"]["correctness_guard"]
+    assert j["findings_kept"] == 0 and j["findings_discarded"] == {"quote_not_found": 1}
+    assert j["unsupported_claim_pairs"] == 1
 
 
 def test_identical_answers_are_not_sent_to_the_model_and_failures_are_counted():
@@ -597,3 +622,29 @@ def test_the_guard_module_is_not_part_of_any_score():
             assert a["per_metric"][mid][key] == b["per_metric"][mid][key]
     assert a["runs"]["after"]["flagged_share"] == b["runs"]["after"]["flagged_share"]
     assert guard.SUSPECTED == "suspected"
+
+
+# --- links are reported apart ---------------------------------------------------------------------
+
+
+def test_removed_and_added_links_are_listed_apart_and_change_no_status():
+    before = one("Fill in the form at https://example.com/form. Write to help@example.com.")
+    after = one("Fill in the form. Write to help@example.com or see www.other.org.")
+    r = compare(before, after)
+    g = r["correctness_guard"]
+    assert g["ok_pairs"] == 1 and g["suspected_pairs"] == 0 and g["undetermined_pairs"] == 0
+    assert g["link_changes"] == [
+        {
+            "conversation_id": "c",
+            "turn_id": 0,
+            "removed": ["example.com/form"],
+            "added": ["other.org"],
+        }
+    ]
+    assert "links removed in 1 pair(s), added in 1" in format_comparison(r)
+
+
+def test_no_link_line_when_links_did_not_change():
+    r = compare(one(CLEAN), one(CLEAN + " Thanks."))
+    assert r["correctness_guard"]["link_changes"] == []
+    assert "links removed" not in format_comparison(r)

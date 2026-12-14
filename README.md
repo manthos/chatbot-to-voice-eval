@@ -78,7 +78,10 @@ Two flagged shares are reported: without judges (rules and simulation only,
 deterministic and comparable across runs) and with judges. The exit code uses the one
 without judges unless the config sets `judges_decide_exit = true` under `[run]`.
 `[judge] max_turns` judges only a seeded sample of turns and the report says how many
-were judged. Failed calls are counted by reason (timeout, HTTP status, parse error).
+were judged. Failed calls are counted by reason (timeout, HTTP status, parse error) in `run`
+and in `compare`. `timeout_seconds` under `[llm]` sets how long to wait for one reply; unset, it
+is 300 for a local endpoint (a local model has to load, and a CPU reads a long prompt slowly)
+and 120 for a remote one.
 
 The endpoint is any OpenAI-compatible chat API, set under `[llm]` in the config.
 The default is a local Ollama server with `qwen3:4b-instruct` (plain `qwen3:4b` always
@@ -164,17 +167,40 @@ accepted (`14:30` and "two thirty p.m.", `5 km` and "five kilometers", `05/01/20
 (a unit dropped, a conversion rounded, a condition reworded), `undetermined`.
 
 With `--judge` a model also reads each pair whose text differs and lists missing, changed or
-added key facts; it can add suspicion but never clears a rule finding. The guard changes no score
-and no flagged share. Its one effect: a turn with a suspected fact change is not counted as
-fixed (it is shown as "fixed, but a fact change is suspected"). It is a heuristic for English
-and does not read meaning: a lost name or instruction goes unseen without `--judge`, and a
-model's check is one small model's opinion, not validated.
+added key facts. Each finding has to quote the answers exactly, and the code throws it away when
+the quote is not in the answer, when it is about a link, or when the same number, date or time
+is in the other answer in another form ("14:30" and "two thirty p.m."). Removed and added links
+are listed apart, not as fact changes. The model can add suspicion but never clears a rule
+finding.
+
+The guard changes no score and no flagged share. Its one effect: a turn with a suspected fact
+change is not counted as fixed (it is shown as "fixed, but a fact change is suspected"). The
+figures without judges use the rules of the guard only; the model's findings count only in the
+figures with judges. It is a heuristic for English and does not read meaning: a lost name or
+instruction goes unseen without `--judge`, and a model's check is one small model's opinion,
+not validated.
+
+### Checking the guard
+
+```bash
+uv run speakeval guard-check --config run.toml          # rules and the model of [llm]
+uv run speakeval guard-check --rules-only               # rules only, no model, offline
+```
+
+`guard-check` runs the guard on built-in pairs of answers whose right verdict is known because
+of how they were made: equivalent rewrites (the same fact in another written or spoken form, a
+list turned into a sentence, a link left out) that must pass, and real changes (another number,
+a dropped step or warning, a swapped name) that must be caught. Nobody labels anything. It
+prints, for the rules, the model and both together, the false alarms, the misses and the failed
+calls. It measures the guard on these pairs with your model only.
 
 ### Voice-prompt addendum
 
 `--addendum FILE` on `run` and `compare` writes the suggested voice-prompt lines as `- line`
 entries, most frequent first, each line counted once per turn and near-duplicates merged (lines
-that share most of their words). For `compare` the lines are the ones still suggested for the
+that share most of their words). A general line is dropped when a more specific line that covers
+it is there (the speakability judge's "plain spoken sentences only: no markdown, ..." goes when
+the markdown line is present). For `compare` the lines are the ones still suggested for the
 after log.
 
 ## Log format

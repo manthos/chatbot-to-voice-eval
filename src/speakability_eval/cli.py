@@ -10,6 +10,8 @@ from . import __version__
 from .addendum import write_addendum
 from .compare import PairingError, compare_messages, format_comparison
 from .config import ConfigError, load_config
+from .guard_check import build_pairs, format_check, nothing_checked, run_check
+from .guard_judge import FactCheckJudge
 from .llm import LLMError, make_client
 from .replay import format_replay, replay_rows
 from .runner import format_summary, run_messages
@@ -142,6 +144,33 @@ def _export_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+def _guard_check(args: argparse.Namespace) -> int:
+    try:
+        config = load_config(args.config)
+        model = None
+        if not args.rules_only:
+            model = FactCheckJudge(make_client(config.llm, allow_remote=args.allow_remote))
+    except (ConfigError, LLMError) as exc:
+        print(f"speakeval guard-check: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"cannot read {exc.filename or args.config}: {exc.strerror}", file=sys.stderr)
+        return 2
+    report = run_check(build_pairs(), model)
+    if args.out:
+        try:
+            with open(args.out, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+        except OSError as exc:
+            print(f"cannot write {exc.filename}: {exc.strerror}", file=sys.stderr)
+            return 2
+    print(format_check(report))
+    if args.out:
+        print(f"Full report: {args.out}")
+    return 2 if nothing_checked(report) else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="speakeval", description=__doc__)
     p.add_argument("--version", action="version", version=f"speakeval {__version__}")
@@ -209,6 +238,29 @@ def build_parser() -> argparse.ArgumentParser:
         "each, most frequent first, without near-duplicates)",
     )
     c.set_defaults(func=_compare)
+    k = sub.add_parser(
+        "guard-check",
+        help="check the correctness guard on synthetic pairs whose answer is known",
+        description="Runs the guard of `compare` on built-in pairs of answers made so that the "
+        "right verdict is known by construction (equivalent rewrites that must pass, real "
+        "changes that must be caught) and prints the false alarms, misses and failed calls "
+        "of the rules, of the configured model and of both. The model is the one in [llm] of "
+        "the config (a local Ollama server by default). Exit 0 when the check ran, 2 on bad "
+        "input or when the model checked no pair.",
+    )
+    k.add_argument("--config", help="TOML file; its [llm] section selects the model")
+    k.add_argument("--out", help="write the full JSON result here")
+    k.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a non-local endpoint; text is redacted before sending",
+    )
+    k.add_argument(
+        "--rules-only",
+        action="store_true",
+        help="check with the rules only: no model, nothing leaves the machine",
+    )
+    k.set_defaults(func=_guard_check)
     x = sub.add_parser(
         "export-replay",
         help="write the user messages of each conversation, in order, for your own replay script",

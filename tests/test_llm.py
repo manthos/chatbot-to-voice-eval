@@ -195,7 +195,7 @@ def test_request_shape_defaults(tmp_path):
     assert body["reasoning_effort"] == "none"
     assert body["messages"] == MESSAGES
     assert body["stream"] is False
-    assert req.local and req.timeout == scoring.DEFAULT_LLM_TIMEOUT_SECONDS
+    assert req.local and req.timeout == scoring.DEFAULT_LLM_TIMEOUT_LOCAL_SECONDS
 
 
 def test_reasoning_effort_is_configurable_and_can_be_omitted(tmp_path):
@@ -342,6 +342,19 @@ def test_timeout_is_passed_to_the_transport(tmp_path):
     c, t = client(tmp_path, timeout_seconds=7.5)
     c.complete_json(MESSAGES, validate)
     assert t.requests[0].timeout == 7.5
+
+
+def test_the_default_timeout_is_longer_for_a_local_endpoint(tmp_path):
+    assert scoring.DEFAULT_LLM_TIMEOUT_LOCAL_SECONDS == 300
+    assert scoring.DEFAULT_LLM_TIMEOUT_LOCAL_SECONDS > scoring.DEFAULT_LLM_TIMEOUT_REMOTE_SECONDS
+    local, t = client(tmp_path / "a", base_url="http://127.0.0.1:11434/v1")
+    local.complete_json(MESSAGES, validate)
+    assert t.requests[0].timeout == 300
+    remote, t = client(tmp_path / "b", base_url="https://models.example.com/v1", allow_remote=True)
+    remote.complete_json(MESSAGES, validate)
+    assert t.requests[0].timeout == scoring.DEFAULT_LLM_TIMEOUT_REMOTE_SECONDS
+    assert LLMConfig().timeout_seconds is None and LLMConfig().effective_timeout() == 300
+    assert LLMConfig(timeout_seconds=900).effective_timeout() == 900
 
 
 def test_call_cap_counts_requests_and_blocks_further_ones(tmp_path):

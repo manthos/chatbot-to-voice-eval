@@ -95,7 +95,9 @@ class LLMConfig:
     model: str = scoring.DEFAULT_LLM_MODEL
     api_key_env: str | None = None  # the *name* of an environment variable; never the key
     reasoning_effort: str = scoring.DEFAULT_LLM_REASONING_EFFORT  # "" omits the parameter
-    timeout_seconds: float = scoring.DEFAULT_LLM_TIMEOUT_SECONDS
+    # Seconds to wait for one reply; None: 300 for a local endpoint (the model may need to load,
+    # and a CPU reads a long prompt slowly), 120 for a remote one.
+    timeout_seconds: float | None = None
     retries: int = scoring.DEFAULT_LLM_RETRIES
     max_calls: int = scoring.DEFAULT_LLM_MAX_CALLS
     cache_dir: str = scoring.DEFAULT_LLM_CACHE_DIR  # "" turns the cache off
@@ -105,6 +107,14 @@ class LLMConfig:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    def effective_timeout(self) -> float:
+        """The timeout in seconds: the configured one, else the default for the endpoint type."""
+        if self.timeout_seconds is not None:
+            return self.timeout_seconds
+        if endpoint_type(self.base_url) == "local":
+            return scoring.DEFAULT_LLM_TIMEOUT_LOCAL_SECONDS
+        return scoring.DEFAULT_LLM_TIMEOUT_REMOTE_SECONDS
 
 
 def endpoint_host(base_url: str) -> str:
@@ -575,7 +585,7 @@ class OpenAICompatClient:
             self._url,
             self._headers(),
             self._payload(sent),
-            self.config.timeout_seconds,
+            self.config.effective_timeout(),
             self.endpoint_type == "local",
         )
         attempts = 1 + max(0, self.config.retries)
@@ -618,6 +628,11 @@ class OpenAICompatClient:
         return content, tokens
 
 
+def _client_timeout(client: LLMClient) -> float | None:
+    config = getattr(client, "config", None)
+    return config.effective_timeout() if isinstance(config, LLMConfig) else None
+
+
 def client_report(client: LLMClient) -> dict[str, Any]:
     """What the run report says about the client: model, endpoint, call counts, why calls failed."""
     stats = client.stats
@@ -630,6 +645,7 @@ def client_report(client: LLMClient) -> dict[str, Any]:
         "failures": stats.failures,
         "failure_reasons": dict(sorted(stats.failure_reasons.items())),
         "retries": stats.retries,
+        "timeout_seconds": _client_timeout(client),
         "refused_over_cap": stats.over_cap,
         "refused_endpoint_down": stats.unavailable,
         "usage_unreported": stats.usage_unreported,

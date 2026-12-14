@@ -126,13 +126,17 @@ class CompareFake:
         return self.complete(messages, validate).value
 
 
-def fact_check(preserved=True, missing=(), changed=(), added=(), reason="because"):
+def finding(change, fact, before="", after=""):
+    """One entry of a fact-check reply: the change, a few words, and the exact quotes."""
+    return {"change": change, "fact": fact, "before_quote": before, "after_quote": after}
+
+
+def fact_check(*findings, preserved=None, reason="because"):
+    """A fact-check reply. `preserved` defaults to "no findings"."""
     return json.dumps(
         {
-            "facts_preserved": preserved,
-            "missing": list(missing),
-            "changed": list(changed),
-            "added": list(added),
+            "facts_preserved": (not findings) if preserved is None else preserved,
+            "findings": list(findings),
             "reason": reason,
         }
     )

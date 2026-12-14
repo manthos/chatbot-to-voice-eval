@@ -491,6 +491,12 @@ def _judge_lines(j: dict[str, Any] | None) -> list[str]:
         + (f" ({_reasons(j['failure_reasons'])})" if j["failure_reasons"] else "")
         + f"  retries {j['retries']}",
     ]
+    if j["failure_reasons"].get("timeout") and j.get("timeout_seconds"):
+        out.append(
+            f"  {j['failure_reasons']['timeout']} call(s) timed out after "
+            f"{j['timeout_seconds']:g} s: raise llm.timeout_seconds in the config, or use a "
+            "smaller model"
+        )
     if j["wrong_takeaway"]:
         out += [
             "  wrong-takeaway judge (undetermined cuts only): "

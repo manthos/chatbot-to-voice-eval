@@ -151,7 +151,10 @@ DEFAULT_LLM_MODEL = "qwen3:4b-instruct"
 DEFAULT_LLM_REASONING_EFFORT = "none"
 LLM_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")  # "" sends none at all
 LLM_TEMPERATURE = 0
-DEFAULT_LLM_TIMEOUT_SECONDS = 120.0  # a local model may need to load first
+# Seconds to wait for one reply when `llm.timeout_seconds` is not set. A local model may need to
+# load first and, on a CPU, read a long prompt slowly, so it gets longer than a hosted one.
+DEFAULT_LLM_TIMEOUT_LOCAL_SECONDS = 300.0
+DEFAULT_LLM_TIMEOUT_REMOTE_SECONDS = 120.0
 DEFAULT_LLM_RETRIES = 2  # extra attempts after the first, for network errors, 429 and 5xx
 DEFAULT_LLM_MAX_CALLS = 200  # requests sent per run, retries included; cache hits are free
 DEFAULT_LLM_CACHE_DIR = ".speakeval-cache"  # git-ignored; "" turns the cache off

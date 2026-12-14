@@ -14,7 +14,9 @@ judge settings), pairs their turns, and reports on the pairs only:
 - The correctness guard (`guard.py`, and with `--judge` `guard_judge.py`) reads each pair's
   text for facts that disappeared, appeared or changed. It is reported next to the voice
   result and never changes a score or a flagged share. Its one effect is that a turn it
-  suspects of a fact change is not counted as fixed.
+  suspects of a fact change is not counted as fixed. The figures "without judges" use the
+  rules of the guard only; the model's findings (`--judge`) count only in the "with judges"
+  figures.
 
 One run on each side cannot show that the change caused the difference, and replaying the same
 user messages against a changed agent only approximates a multi-turn conversation.
@@ -32,7 +34,7 @@ from .addendum import split_lines, voice_prompt_lines
 from .aggregate import describe_seconds
 from .config import ConfigError, RunConfig
 from .guard_judge import NOTICE as GUARD_MODEL_NOTICE
-from .guard_judge import FactCheckJudge
+from .guard_judge import FactCheckJudge, check_pair
 from .llm import LLMClient
 from .metrics.registry import MetricRegistry
 from .runner import EXCERPT_CHARS, run_messages
@@ -151,6 +153,12 @@ def _flagged(result: dict[str, Any], kind: str, threshold: float, rules_only: bo
     return score < threshold
 
 
+def _blocks_fix(g: dict[str, Any], with_model: bool) -> bool:
+    """Does the guard suspect a fact change? The figures without judges read the rules only;
+    those with judges also take the model's findings."""
+    return (g["status"] if with_model else g["rules_status"]) == guard_rules.SUSPECTED
+
+
 def _bucket(before: bool, after: bool, fact_change: bool) -> str:
     if before and not after:
         return "fixed_with_fact_change" if fact_change else "fixed"
@@ -221,35 +229,15 @@ def _seconds_block(pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]]) -> di
 # --- the guard -----------------------------------------------------------------------------
 
 
-def _guard_pair(
-    tb: dict[str, Any], ta: dict[str, Any], model: FactCheckJudge | None
-) -> dict[str, Any]:
-    rules = guard_rules.compare_text(tb["text"], ta["text"])
-    verdict = None
-    checked_by_model = model is not None and not guard_rules.same_text(tb["text"], ta["text"])
-    if checked_by_model:
-        verdict = model.check(ta["user_text"], tb["text"], ta["text"])
-    model_suspects = verdict is not None and verdict.suspected
-    if rules.status == guard_rules.SUSPECTED or model_suspects:
-        status = guard_rules.SUSPECTED
-    elif rules.status == guard_rules.UNDETERMINED:
-        status = guard_rules.UNDETERMINED
-    elif rules.status == guard_rules.IDENTICAL:
-        status = guard_rules.IDENTICAL
-    else:
-        status = guard_rules.OK
-    out: dict[str, Any] = {"status": status, "rules": rules.as_dict(), "model": None}
-    if checked_by_model:
-        out["model"] = verdict.as_dict() if verdict else {"status": "unchecked"}
-    return out
-
-
 def _guard_summary(
     pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]],
     guards: Sequence[dict[str, Any]],
     model: FactCheckJudge | None,
 ) -> dict[str, Any]:
-    status = {s: 0 for s in (guard_rules.IDENTICAL, guard_rules.OK, "undetermined", "suspected")}
+    statuses = (guard_rules.IDENTICAL, guard_rules.OK, "undetermined", "suspected")
+    status = dict.fromkeys(statuses, 0)
+    rules_status = dict.fromkeys(statuses, 0)
+    link_changes: list[dict[str, Any]] = []
     by_kind: dict[str, dict[str, int]] = {
         k: {"suspected": 0, "undetermined": 0} for k in guard_rules.KINDS
     }
@@ -257,6 +245,11 @@ def _guard_summary(
     turns: list[dict[str, Any]] = []
     for (tb, ta), g in zip(pairs, guards, strict=True):
         status[g["status"]] += 1
+        rules_status[g["rules_status"]] += 1
+        if g["links"]["removed"] or g["links"]["added"]:
+            link_changes.append(
+                {"conversation_id": ta["conversation_id"], "turn_id": ta["turn_id"], **g["links"]}
+            )
         for f in g["rules"]["findings"]:
             by_kind[f["kind"]][f["status"]] += 1
         rules_s = g["rules"]["status"] == guard_rules.SUSPECTED
@@ -271,6 +264,7 @@ def _guard_summary(
                     "conversation_id": ta["conversation_id"],
                     "turn_id": ta["turn_id"],
                     "status": g["status"],
+                    "rules_status": g["rules_status"],
                     "findings": g["rules"]["findings"],
                     "model": g["model"],
                     "before_excerpt": _excerpt(tb["text"]),
@@ -284,6 +278,8 @@ def _guard_summary(
         "model_checked": model is not None,
         "pairs": len(pairs),
         **{f"{k}_pairs": v for k, v in status.items()},
+        "rules_only_pairs": rules_status,
+        "link_changes": link_changes,
         "suspected_by": {"rules": by_rules, "model": by_model, "both": both},
         "model_unchecked": unchecked,
         "findings_by_kind": by_kind,
@@ -329,7 +325,7 @@ def _metric_rows(
                 (
                     _flagged(rb, kind, th, True),
                     _flagged(ra, kind, th, True),
-                    g["status"] == guard_rules.SUSPECTED,
+                    _blocks_fix(g, with_model=kind == "judge"),
                 )
             )
             for result, bucket in ((rb, scores_b), (ra, scores_a)):
@@ -384,7 +380,7 @@ def _overall(
         fa = any(
             _flagged(ta["metrics"][m], kinds[m], config.threshold(m), rules_only) for m in common
         )
-        rows.append((fb, fa, g["status"] == guard_rules.SUSPECTED))
+        rows.append((fb, fa, _blocks_fix(g, with_model=not rules_only)))
         if fa and not fb:
             newly.append(i)
     out = _counts(rows)
@@ -430,7 +426,8 @@ def _turn_entry(
         "metrics": changed,
         "before_excerpt": _excerpt(tb["text"]),
         "after_excerpt": _excerpt(ta["text"]),
-        "guard": g["status"],
+        "guard": g["rules_status"],
+        **({} if rules_only else {"guard_with_judges": g["status"]}),
     }
 
 
@@ -466,7 +463,7 @@ def compare_messages(
             "the same user text"
         )
     pairs = pairing.pairs
-    guards = [_guard_pair(tb, ta, fact_judge) for tb, ta in pairs]
+    guards = [check_pair(ta["user_text"], tb["text"], ta["text"], fact_judge) for tb, ta in pairs]
     metrics = rep_b["metrics"]
 
     overall, newly = _overall(pairs, guards, metrics, config, rules_only=True)
@@ -485,7 +482,16 @@ def compare_messages(
         went_clean = [m for m in entry["metrics"] if m["became"] == "clean"]
         if not went_clean:
             continue
-        (blocked_turns if g["status"] == guard_rules.SUSPECTED else fixed_turns).append(entry)
+        (blocked_turns if _blocks_fix(g, with_model=False) else fixed_turns).append(entry)
+    blocked_with_judges = None
+    if judging:  # fixed in the with-judges view, but a rule or the model suspects a fact change
+        blocked_with_judges = []
+        for (tb, ta), g in zip(pairs, guards, strict=True):
+            entry = _turn_entry(tb, ta, g, metrics, config, False)
+            if _blocks_fix(g, with_model=True) and any(
+                m["became"] == "clean" for m in entry["metrics"]
+            ):
+                blocked_with_judges.append(entry)
 
     per_metric = _metric_rows(pairs, guards, metrics, config)
     warnings = _warnings(rep_b, rep_a, pairing, overall, per_metric, pairs, judging)
@@ -510,6 +516,7 @@ def compare_messages(
         "newly_flagged_turns": newly_turns,
         "fixed_turns": fixed_turns,
         "fixed_with_fact_change_turns": blocked_turns,
+        "fixed_with_fact_change_turns_with_judges": blocked_with_judges,
         "correctness_guard": _guard_summary(pairs, guards, fact_judge),
         "warnings": warnings,
         "judge": (
@@ -714,16 +721,26 @@ def _guard_lines(report: dict[str, Any]) -> list[str]:
     if g["model_notice"]:
         out.append("  " + g["model_notice"])
     out.append(
-        f"  {g['pairs']} pairs: suspected fact change {g['suspected_pairs']}, undetermined "
-        f"{g['undetermined_pairs']}, no difference found {g['ok_pairs']}, identical "
-        f"{g['identical_pairs']}"
-        + (f"; model could not check {g['model_unchecked']}" if g["model_unchecked"] else "")
+        f"  {g['pairs']} pairs, rules only: suspected fact change "
+        f"{g['rules_only_pairs']['suspected']}, undetermined "
+        f"{g['rules_only_pairs']['undetermined']}, no difference found "
+        f"{g['rules_only_pairs']['ok']}, identical {g['rules_only_pairs']['identical']}"
     )
     if g["model_checked"]:
         by = g["suspected_by"]
         out.append(
-            f"  suspected by rules only {by['rules']}, by the model only {by['model']}, "
-            f"by both {by['both']}"
+            f"  with the model: suspected {g['suspected_pairs']} (by rules only {by['rules']}, "
+            f"by the model only {by['model']}, by both {by['both']})"
+            + (f"; model could not check {g['model_unchecked']}" if g["model_unchecked"] else "")
+        )
+        out.append("  The figures above without judges use the rules only.")
+    links = g["link_changes"]
+    if links:
+        removed = sum(bool(x["removed"]) for x in links)
+        added = sum(bool(x["added"]) for x in links)
+        out.append(
+            f"  links removed in {removed} pair(s), added in {added} (reported apart: not a "
+            "fact change; see link_changes in the JSON report)"
         )
     for t in g["turns"][:GUARD_LIST_LIMIT]:
         out.append(f"  {t['status'].upper():<13}{t['conversation_id']}#{t['turn_id']}")
@@ -732,26 +749,45 @@ def _guard_lines(report: dict[str, Any]) -> list[str]:
             out.append(f"    {f['status']}: {what}")
         m = t["model"]
         if m and m["status"] == "suspected":
-            parts = [f"{k} {', '.join(m[k])}" for k in ("missing", "changed", "added") if m.get(k)]
-            out.append(f"    model: {'; '.join(parts) or m['reason']}")
+            for f in m["findings"]:
+                quote = f["before_quote"] or f["after_quote"]
+                out.append(f'    model: {f["change"]} {f["fact"]} ("{quote}")')
     if len(g["turns"]) > GUARD_LIST_LIMIT:
         out.append(f"  ... {len(g['turns']) - GUARD_LIST_LIMIT} more in the JSON report")
+    return out
+
+
+def calls_line(label: str, r: dict[str, Any]) -> list[str]:
+    reasons = r["failure_reasons"]
+    out = [
+        f"  {label}: model {r['model']}  calls {r['calls']}  cache hits {r['cache_hits']}  "
+        f"failures {r['failures']}" + (f" ({_reasons(reasons)})" if reasons else "")
+    ]
+    if "timeout" in reasons and r.get("timeout_seconds"):
+        out.append(
+            f"    {reasons['timeout']} call(s) timed out after {r['timeout_seconds']:g} s: "
+            "raise llm.timeout_seconds in the config, or use a smaller model"
+        )
     return out
 
 
 def _judge_lines(j: dict[str, Any]) -> list[str]:
     out = ["", "Judges (each log and the fact check use their own client and call cap)"]
     for side in ("before", "after"):
-        r = j[side]
-        if r:
-            out.append(
-                f"  {side}: model {r['model']}  calls {r['calls']}  cache hits {r['cache_hits']}  "
-                f"failures {r['failures']}"
-            )
+        if j[side]:
+            out += calls_line(side, j[side])
     c = j["correctness_guard"]
     if c:
+        out += calls_line("fact check", c)
+        discarded = c["findings_discarded"]
         out.append(
-            f"  fact check: model {c['model']}  calls {c['calls']}  cache hits {c['cache_hits']}  "
-            f"failures {c['failures']}  pairs {c['pairs_checked']}"
+            f"    pairs checked {c['pairs_checked']}; findings kept {c['findings_kept']}, "
+            f"thrown away {sum(discarded.values())}"
+            + (f" ({_reasons(discarded)})" if discarded else "")
+            + f"; claims left without a finding {c['unsupported_claim_pairs']}"
         )
     return out
+
+
+def _reasons(counts: dict[str, int]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in counts.items())

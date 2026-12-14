@@ -345,6 +345,10 @@ class ConcisenessJudgeMetric(ConversationJudgeMetric):
         return rating.failure_modes
 
 
+GENERAL_FORMAT_LINE = "Write plain spoken sentences only: no markdown, symbols, JSON or emoji."
+GLOSS_LINE = "Never give a term and its translation or synonym together."
+
+
 class SpeakabilityJudgeMetric(ConversationJudgeMetric):
     id = scoring.SPEAKABILITY_JUDGE
     description = (
@@ -354,10 +358,9 @@ class SpeakabilityJudgeMetric(ConversationJudgeMetric):
     template = "speakability"
     rating_scores = scoring.SPEAKABILITY_RATING_SCORES
     fixes = {
-        "violation": (
-            "Write plain spoken sentences only: no markdown, symbols, JSON or emoji, and never "
-            "give a term and its translation or synonym together."
-        )
+        # two lines: the general one is dropped from the addendum when the markdown line of the
+        # markup metric is there (`addendum.COVERED_BY`); the second is not covered by any rule
+        "violation": f"{GENERAL_FORMAT_LINE}\n{GLOSS_LINE}"
     }
 
     def render(self, turns: list[templates.TextTurn]) -> str:

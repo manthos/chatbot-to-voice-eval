@@ -5,6 +5,12 @@ import json
 from speakability_eval import addendum
 from speakability_eval.cli import main
 from speakability_eval.config import RunConfig
+from speakability_eval.metrics.builtin._conversation_judge import (
+    GENERAL_FORMAT_LINE,
+    GLOSS_LINE,
+    SpeakabilityJudgeMetric,
+)
+from speakability_eval.metrics.builtin.markup import MARKDOWN_LINE
 from speakability_eval.runner import run_messages
 from speakability_eval.schema import Message
 
@@ -141,3 +147,55 @@ def test_no_two_built_in_voice_prompt_lines_count_as_near_duplicates():
     assert len(lines) > 30
     for a, b in itertools.combinations(sorted(lines), 2):
         assert not addendum.similar(addendum.line_words(a), addendum.line_words(b)), (a, b)
+
+
+# --- a general line is dropped when its specific line is there -----------------------------------
+
+
+BULLETS = "Never use bullet points; speak in connected sentences, at most three options at a time."
+
+
+def test_the_general_line_goes_when_the_markdown_line_is_there():
+    # the lines of a real run: the two "no markdown" lines, a URL line and a bullets line
+    out = addendum.voice_prompt_lines([[GENERAL_FORMAT_LINE, MARKDOWN_LINE, NO_URLS, BULLETS]])
+    assert [x["line"] for x in out] == [MARKDOWN_LINE, NO_URLS, BULLETS]
+    assert out[0]["covers"] == [GENERAL_FORMAT_LINE]
+    assert all("covers" not in x for x in out[1:])
+
+
+def test_the_general_line_stays_when_nothing_covers_it():
+    out = addendum.voice_prompt_lines([[GENERAL_FORMAT_LINE, NO_URLS, BULLETS]])
+    assert [x["line"] for x in out] == [GENERAL_FORMAT_LINE, NO_URLS, BULLETS]
+    assert addendum.voice_prompt_lines([[MARKDOWN_LINE]]) == [{"line": MARKDOWN_LINE, "turns": 1}]
+
+
+def test_the_covering_line_is_kept_even_when_the_general_one_is_more_frequent():
+    out = addendum.voice_prompt_lines(
+        [[GENERAL_FORMAT_LINE], [GENERAL_FORMAT_LINE, MARKDOWN_LINE], [GENERAL_FORMAT_LINE]]
+    )
+    assert out == [{"line": MARKDOWN_LINE, "turns": 1, "covers": [GENERAL_FORMAT_LINE]}]
+
+
+def test_the_speakability_judge_keeps_a_line_no_rule_metric_covers():
+    fix = SpeakabilityJudgeMetric.fixes["violation"]
+    assert addendum.split_lines(fix) == [GENERAL_FORMAT_LINE, GLOSS_LINE]
+    out = addendum.voice_prompt_lines([addendum.split_lines(fix) + [MARKDOWN_LINE]])
+    assert [x["line"] for x in out] == [GLOSS_LINE, MARKDOWN_LINE]  # the general line is gone
+
+
+def test_only_declared_pairs_are_dropped_so_parallel_lines_stay():
+    # sibling lines share many words and say different things: neither covers the other
+    email = "When the caller must note down an email address, say it slowly or send it by text."
+    link = "When the caller must note down a link, say it slowly or send it by text."
+    out = addendum.voice_prompt_lines([[email, link]])
+    assert {x["line"] for x in out} == {email, link}
+    assert all(general in addendum.COVERED_BY for general in [GENERAL_FORMAT_LINE])
+    for general, specific in addendum.COVERED_BY.items():
+        assert general not in specific and all(s not in addendum.COVERED_BY for s in specific)
+
+
+def test_the_run_report_and_file_hold_the_covering_line_only(tmp_path):
+    answers = ["**Bold** text for you", "Fine", "Another plain answer"]
+    cfg = RunConfig(enabled=("markup",))
+    report = run_messages(messages(*answers), cfg)
+    assert [x["line"] for x in report["suggested_voice_prompt"]] == [MARKDOWN_LINE]

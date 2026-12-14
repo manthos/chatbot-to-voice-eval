@@ -8,7 +8,7 @@ from ...scoring import MARKUP_PENALTIES as P
 from ..base import Context, MetricResult, Turn
 from ._common import Findings, RuleMetric
 
-_MARKDOWN = (
+MARKDOWN_LINE = (
     "Never use markdown such as headings, bold, italics, backticks, links or rules; "
     "write plain spoken sentences."
 )
@@ -17,12 +17,12 @@ FIXES = {
     "json": "Never output JSON or other structured data; say the key facts in plain sentences.",
     "html": "Never use HTML tags or entities.",
     "html_entity": "Never use HTML tags or entities.",
-    "heading": _MARKDOWN,
-    "md_link": _MARKDOWN,
-    "emphasis": _MARKDOWN,
-    "inline_code": _MARKDOWN,
-    "blockquote": _MARKDOWN,
-    "hr": _MARKDOWN,
+    "heading": MARKDOWN_LINE,
+    "md_link": MARKDOWN_LINE,
+    "emphasis": MARKDOWN_LINE,
+    "inline_code": MARKDOWN_LINE,
+    "blockquote": MARKDOWN_LINE,
+    "hr": MARKDOWN_LINE,
     "emoji": "Never use emoji.",
     "symbol": (
         "Write symbols and arrows as words, for example 'to' for an arrow and "
