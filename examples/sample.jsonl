@@ -1,0 +1,6 @@
+{"conversation_id": "demo-1", "role": "user", "text": "How do I reset my router?"}
+{"conversation_id": "demo-1", "role": "assistant", "text": "**Steps:**\n1. Unplug the router.\n2. Wait 30 seconds.\n3. Plug it back in. See https://example.com/help/reset?id=8841 for details 😊", "elements": [{"type": "list", "items": 3}]}
+{"conversation_id": "demo-1", "role": "user", "text": "Thanks, and how long does it take?"}
+{"conversation_id": "demo-1", "role": "assistant", "text": "About two minutes. Wait until the light turns green.", "language": "en"}
+{"conversation_id": "demo-2", "role": "user", "text": "When is my appointment?", "timestamp": "2026-01-05T09:00:00Z"}
+{"conversation_id": "demo-2", "role": "assistant", "text": "Your appointment is on 05/01/2026 at 14:30, room B-12.", "timestamp": "2026-01-05T09:00:03Z"}

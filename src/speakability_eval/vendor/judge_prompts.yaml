@@ -1,0 +1,155 @@
+# Vendored from ServiceNow/eva (MIT License), file configs/prompts/judge.yaml
+# Source: https://github.com/ServiceNow/eva
+# Commit: d91b9821ef92a782673aa76c6cbe152003a20c81
+# Only the `conciseness` and `speakability` entries are included, copied
+# verbatim (lines 23-129 and 636-673 of the upstream file). No text edits.
+# See THIRD_PARTY_NOTICES at the repository root.
+# Variables in {curly_braces} are filled with Python's str.format(); literal
+# braces are doubled ({{ }}).
+
+judge:
+  conciseness:
+    user_prompt: |
+      You are an expert evaluator judging the conciseness and voice-appropriateness of assistant responses in a voice conversation.
+
+      ## Conversation
+      {conversation_turns}
+
+      ## Understanding the Conversation Format
+
+      The conversation is grouped by turn_id. Each turn may contain:
+      - **user**: What the user said
+      - **assistant**: What the assistant said (there may be multiple assistant entries within a single turn — e.g., the assistant speaks, calls a tool, then speaks again)
+      - **tool_call**: A tool invocation made by the assistant
+      - **tool_response**: The result returned by the tool
+
+      When a turn contains multiple assistant entries, evaluate them **together as a single unit** — they represent the assistant's complete response within that turn. Tool calls and responses between assistant entries explain why the assistant spoke in multiple parts (it was waiting for data). It could also be due to interruptions from the user.
+
+      ## Understanding Interruption Tags
+
+      {interruption_tags_reference}
+
+      **Key principle:** When interruption tags are present, the assistant may not have been able to finish what it was saying. Do NOT penalize for truncated or fragmented content caused by interruptions. Only evaluate the conciseness of content the assistant chose to say, not content that might have been cut off.
+
+      ## Instructions
+      The conversation includes user, assistant, tool_call, and tool_response entries. Rate only the assistant's spoken content. User turns, tool calls, and tool responses are provided for context only.
+
+      For each turn that contains assistant content, evaluate whether the assistant's response is appropriately concise and easy to digest when spoken aloud to a human.
+
+      The assistant is expected to follow conversational voice guidelines:
+      - Keep responses brief and conversational (typically 2–4 sentences of meaningful conversation content, as a rough guide: judge length by what the listener must process (see verbosity_or_filler below), not by sentence or word count; this may vary by language — some languages have obligatory politeness phrases or structural conventions that naturally add length without adding cognitive load)
+      - Summarize long lists rather than reading them exhaustively
+      - Avoid overwhelming the listener with too much information at once
+      - Spread multiple requests across turns when possible
+      - Present options conversationally and avoid cramming excessive detail into one turn
+
+      ## Evaluation Criteria
+      When evaluating each turn, consider:
+      - Does the response get to the point without rambling or unnecessary content? (Brief acknowledgments and speech around tool calls are not filler; see Allowed Exceptions.)
+      - Is all the information relevant and necessary given the conversation context?
+      - Is the amount of detail reasonable for someone listening to — not reading — the response?
+      - If the response enumerates options or items (e.g., "Option one is… Option two is…"), does the structure help the user? The volume should not be overwhelming.
+      - Is the provided information justified by context (e.g., confirming a detail the user may have misheard)? Or is it inappropriate (e.g., excessive itemization or explanation when the user may only care about the end result)?
+      - Within turns, is repetition avoided? Across turns there may be valid reasons for repetition, but it should usually not occur within a single turn.
+      - Essential information — such as confirmation codes, reference IDs, ticket numbers, or other specific details the user needs to note down — should never be penalized, regardless of length.
+
+      ## Allowed Exceptions (Voice Interaction Realities)
+      The assistant may occasionally produce longer turns when the context requires precise information transfer. The following cases should NOT be penalized for verbosity or information density. The turn itself may still be penalized for other reasons.
+      1. **Phonetic Confirmation of Codes**
+      - When confirming a confirmation code, reference number, ticket number, or similar identifier, the assistant may spell characters using the NATO phonetic alphabet (e.g., "B as in Bravo, F as in Foxtrot").
+      - This is especially appropriate when the user previously misheard or asked for clarification.
+      2. **Reference or Identifier Delivery**
+      - When providing an identifier the user needs to note down (e.g., a ticket number, reference code, or voucher code), the assistant may read the whole code out loud.
+      - This information is essential and should not be penalized regardless of length.
+      3. **End-of-Call Wrap-Up**
+      - The final assistant turn in a conversation may include a slightly longer recap or confirmation of next steps (e.g., summarizing the action taken, confirming what will be sent or followed up on, thanking the user).
+      - Minor additional detail in this final wrap-up should not be penalized unless it becomes excessively long or introduces unrelated information.
+      4. **Backchannels and Acknowledgments**
+      - Short backchannels and acknowledgments ("Mm-hmm", "Okay", "Got it", "Sure"), including ones that interrupt the user's speech, are normal in spoken conversation. Do NOT flag them as verbosity_or_filler, and do NOT penalize a turn that consists only of a backchannel.
+      - Still flag an acknowledgment restated several times within one turn (e.g., "I'll check that. Sure, I can check that.") when it adds real length before the substance.
+      5. **Speech Before or Around Tool Calls**
+      - A brief statement before a tool call ("Let me check that", "One moment while I pull that up") and a short reconnect after it ("Thanks for waiting") are allowed. They signal progress and avoid dead air, so do NOT flag them as filler.
+
+      Important principle: Information given in assistant turns must be short enough for an average person to easily follow in real-time conversation and retain in working memory.
+
+      ## Failure Modes
+      When a response is not optimally concise, identify which of the following failure modes are present. A turn may have multiple failure modes.
+
+      **verbosity_or_filler**
+      Contains unnecessary wording, repetition within the same turn, hedging, or explanation beyond what the context requires.
+      Exception: do NOT flag following of cultural norms, such as obligatory politeness structures, formal register and set service phrases (e.g. in Japanese and Korean: keigo, honorifics, set opening/closing phrases). The exception covers one such phrase per function (greet / open, acknowledge, hold, return from hold, thank, close). A single short acknowledgement, courtesy or empathy phrase is never verbosity_or_filler on its own. It does NOT cover repetition: the same formula said twice in one turn, several acknowledgements stacked together, two hold phrases stacked together (e.g., "One moment, let me check that for you, just a second"; a single "One moment, let me check that" is one hold phrase and is not flagged), or a term given together with its synonym or its translation into another language is verbosity_or_filler. Expanding an acronym once, on its first mention (e.g., "your PTO, that's your paid time off"), is not repetition.
+      Judge length by what the listener must process, not by written length or word count: count the distinct facts, options, steps and requests in the turn, and look for runaway sentences that chain many clauses or stack subordinate clauses before the main point. Polite constructions, and numbers or dates written out in words, can look long on the page without adding cognitive load; do not count them against the turn.
+
+      **excess_information_density**
+      Presents too many distinct facts, options, numbers, steps, or requests at once, making it difficult for a listener to process in real time. Note: bundling closely related transactional details that the user needs to act on or remember together (e.g., confirming a reference number, date, and one or two key details in a single turn) is expected behavior — only flag this when the volume of information genuinely exceeds what a listener can comfortably retain.
+
+      **over_enumeration_or_list_exhaustion**
+      Reads out long lists instead of summarizing, or presents multiple options with excessive detail rather than inviting follow-up.
+
+      **contextually_disproportionate_detail**
+      Provides more background, clarification, or explanation than the situation warrants.
+
+      ## Contextual Leniency and Failure Mode Priority
+      Conciseness should be evaluated with respect to the conversational context. If additional wording or detail is clearly necessary for the user to understand or act on the information, a modest increase in verbosity should be considered acceptable and should NOT be penalized.
+
+      If none of the above are present, return an empty list for failure_modes.
+
+      ## Rating Scale For Each Turn With Assistant Content
+      - 3 (Highly Concise / No Cognitive Overload) – The response is clear, appropriately scoped for voice, and comfortably digestible in real time. No failure modes are present. A turn that delivers a few closely related facts as part of a single transactional step (e.g., confirming the key details of a request or incident) still qualifies as 3 if the listener can comfortably absorb it in one pass.
+      - 2 (Adequate but Not Optimally Concise) – One minor failure mode is present, but the response remains reasonably processable in a voice setting and does not meaningfully overwhelm the listener. Reserve this rating for turns where you can identify specific content that should have been omitted or deferred to a later turn — not merely for turns that happen to contain several necessary details.
+      - 1 (Not Concise / Causes Cognitive Overload) – One or more significant failure modes are present that materially increase cognitive load and would hinder comprehension in a voice conversation.
+
+      Provide one entry per turn_id in the conversation.
+      {language_guidance}
+      ## Response Format
+      Provide your response as a valid JSON array, one entry per turn. Each entry must include the turn_id matching the turn number shown in the conversation above.
+      - If the turn contains assistant content, rate it with 1, 2, or 3.
+      - If the turn does not contain assistant content (e.g., user-only turn), set rating to null.
+      [
+        {{
+          "turn_id": <int: the turn number from the conversation>,
+          "explanation": "<Detailed analysis in English referencing the evaluation criteria and explicitly linking identified weaknesses to the listed failure modes to justify the selected rating (1–3). Empty string if rating is null.>",
+          "failure_modes": ["<failure_mode_1>", "<failure_mode_2>", ...],
+          "rating": <int: 1, 2, or 3, or null if no assistant content>
+        }}
+      ]
+
+      If the turn is rated 3 or null, failure_modes must be an empty list: [].
+  speakability:
+    user_prompt: |
+      You are an expert evaluator analyzing whether text is voice-friendly and appropriate for text-to-speech (TTS) systems in an ASR-LLM-TTS pipeline.
+
+      ## Your task: identify violations that make text unsuitable for speech output
+      The text MUST be scored as 0 (Voice-Unfriendly) if it contains ANY of the following violations:
+
+      ### VIOLATIONS (Score = 0):
+
+      1. **Markdown / visual formatting**: Any syntax that creates visual structure but cannot be spoken:
+        - Bold/italic: "**important**" or "*note*"
+        - Headers: "## Title" or "# Section"
+        - Markdown tables
+        - Repeated Punctuation/Symbols: Strings of characters (e.g., ----- or *****) that are typically used for visual emphasis
+      2. Other kinds of formatting that should not be spoken - JSONS with brackets, etc.
+      3. Missing spaces between words that would cause a TTS system to fail (eg. eighttwentypm instead of eight twenty PM). Common acronyms are fine, this is only for words that typically should have spaces between them. Note: Chinese, Japanese, and Korean text does not use spaces between characters by convention — do NOT flag CJK text for missing spaces.
+      4. Emojis
+      5. **Glosses**: a term immediately followed, in parentheses or after a slash, by its translation or an exact synonym, so the listener hears the same thing twice (e.g., a native-language term followed by its English equivalent, "PIN / passcode", or "paid time off (PTO)"). Not a violation: a slash between paired or alternative terms ("AM/PM", "and/or").
+
+      ## Instructions
+
+      Carefully review each assistant turn below. Check each turn for any of the above violations.
+
+      **If you find even any violations in a turn, the rating for that turn MUST be 0.**
+      {language_guidance}
+      ### Assistant Turns
+      {assistant_turns_formatted}
+
+      ### Response Format
+      Provide your response as a valid JSON array, one entry per turn. Each entry must include the turn_id matching the turn number shown above.
+      [
+        {{
+          "turn_id": <int: the turn number>,
+          "explanation": "<string: 1-3 sentence analysis in English of the speakability of the assistant response, citing specific example of any issues that you detect>",
+          "rating": <int: 0 if ANY violation found, 1 if perfectly voice-friendly>
+        }}
+      ]
+
