@@ -4,7 +4,7 @@
 chatbot-to-voice-eval is an offline CLI that scores saved chatbot or text-agent answers for
 speakability before the agent becomes a voice agent: log in; scores, report and a suggested
 voice-prompt addendum out. It also compares a log before and after a change to the agent, with a
-check that the facts survived. Offline means no network by default: only `run --judge`, `compare --judge` and
+check that the facts survived. Offline means no network by default: only `run --judge`, `compare --judge`, `replay` and
 `guard-check` (unless `--rules-only`) talk to a model, a local one unless `--allow-remote` is given. It complements
 live voice-agent benchmarks such as EVA-Bench, and no endorsement by or affiliation with any
 benchmark or its authors is implied.
@@ -19,7 +19,8 @@ benchmark or its authors is implied.
   socket use fail). Keys are read from a named environment variable, never from `.env`, and
   are never logged, cached or put in a report.
 - No personal paths, step labels or plan references in any file.
-- No audio and no live agent. Do not install or run code from the upstream eva repo.
+- No audio and no live agent: `replay` asks a plain model with a system prompt, never the user's own
+  agent. Do not install or run code from the upstream eva repo.
 - Python 3.11+ (developed on 3.12). Apache-2.0 for project code.
 
 ## Commands
@@ -49,7 +50,16 @@ uv run speakeval guard-check --config run.toml
                                          # and the model of [llm]: false alarms, misses, failures
 uv run speakeval guard-check --rules-only
                                          # the same with the rules only (no model, offline)
+uv run speakeval replay examples/support/dev.jsonl --system examples/support/system.txt \
+  --knowledge examples/support/knowledge.txt --config answer.toml --out runs/dev-before.jsonl
+                                         # answer the questions with a model: a log of real answers
+                                         # (--addendum FILE adds lines to the system message;
+                                         # run the same command again to resume)
+uv sync --extra chart                    # matplotlib, needed only by `chart`
+uv run speakeval chart runs/compare.json --out runs/chart.png
+                                         # flagged share before and after, from a compare report
 ```
+The whole before and after experiment on real answers is in `docs/before-after-demo.md`.
 
 ## File map
 - `src/speakability_eval/schema.py`: JSONL schema, validation, line-numbered errors
@@ -67,8 +77,8 @@ uv run speakeval guard-check --rules-only
   sampling for the two conversation judges, which are `conciseness_judge` and
   `speakability_judge` (kind `judge`)
 - `src/speakability_eval/llm.py`: the one client for OpenAI-compatible chat endpoints (config,
-  local/remote check, redaction, retries, call cap, disk cache, tolerant JSON parsing, failure
-  reasons, prompt-token check)
+  local/remote check, redaction, retries, call cap, disk cache, tolerant JSON parsing, plain-text
+  replies (`complete_text`), failure reasons, prompt-token check)
 - `src/speakability_eval/scoring.py`: every scoring constant and run default, in one place
 - `src/speakability_eval/turns.py`: merges assistant messages into turns, attaches user context
 - `src/speakability_eval/config.py`: optional TOML config for `run`
@@ -87,6 +97,10 @@ uv run speakeval guard-check --rules-only
 - `src/speakability_eval/guard_check.py`: `guard-check`: the synthetic pairs (equivalent
   rewrites and real changes, built so the answer is known), the run and the console text
 - `src/speakability_eval/replay.py`: `export-replay`
+- `src/speakability_eval/answers.py`: `replay`: the questions file, the system message, the
+  resumable run and the settings file next to the output
+- `src/speakability_eval/chart.py`: `chart`: rows and labels from a compare report (no plotting
+  library needed), `render` (matplotlib, imported only there)
 - `src/speakability_eval/cli.py`: `speakeval` entry point
 - `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests
   (each rule metric has its own file, with false-positive traps and evidence-offset checks);
@@ -97,13 +111,19 @@ uv run speakeval guard-check --rules-only
   (and the real client over a scripted transport); `test_spoken_forms.py`, `test_guard.py`,
   `test_guard_judge.py`, `test_addendum.py`, `test_replay.py` and `test_compare.py` cover the
   compare feature (`fakes.CompareFake` serves the judges and the fact check);
+  `test_answers.py` covers `replay` (with `fakes.AnswerFake`) and the demo scenario files,
+  `test_chart.py` `chart` (the render tests skip without matplotlib);
   `test_guard_check.py` covers the synthetic pairs and the command, `test_failure_reporting.py`
   the failed-call lines and the timeout; `conftest.py`
   blocks sockets
 - `examples/sample.jsonl`: synthetic log; `examples/before.jsonl` and `examples/after.jsonl`: the
   same conversations before and after a change (one fixed turn, one newly flagged, one planted
   fact change, one equivalent rewrite) for `compare`
+- `examples/support/`: the demo scenario: `system.txt` (a plain text-chat support agent),
+  `knowledge.txt` (one invented knowledge base), `dev.jsonl` and `heldout.jsonl` (30 questions
+  each, in the `export-replay` format)
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
+- `docs/before-after-demo.md`: the exact commands for the experiment on real answers
 - `THIRD_PARTY_NOTICES`, `LICENSE`
 
 ## JSONL schema
@@ -523,7 +543,44 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   by a newline. That is exactly the user text `compare` pairs on. An empty string marks a turn
   where the assistant spoke first. Trailing unanswered user messages, and conversations with no
   assistant answer, are left out. Exit 2 for a bad log, a log with nothing to replay or an
-  unwritable file. The tool never calls an agent: replaying is the user's own script.
+  unwritable file. `export-replay` never calls an agent; `replay` (below) can answer the questions
+with a model, or replay them with your own script.
+
+## `replay` and `chart` (the demo helpers)
+- `speakeval replay QUESTIONS --system FILE --knowledge FILE [--addendum FILE] --out FILE
+  [--config FILE] [--allow-remote]`. QUESTIONS is the `export-replay` format; unknown fields,
+  duplicate ids, a non-list or an empty message (an assistant opener cannot be replayed) are
+  errors with `line N:`. The model is the one in `[llm]` of the config (local by default); the
+  client is the same as the judges' (`complete_text`: remote needs `--allow-remote`, then
+  redaction, disk cache, `max_calls`, retries, prompt-token check against `context_tokens`).
+- System message (`answers.compose_system`): system text, then the knowledge text under
+  `Knowledge base:`, then the addendum file as it is under one heading line. Nothing else is
+  added: no instruction about markdown, length or style. Knowledge before addendum so the part
+  shared by the runs with and without the addendum is identical. Each question is answered at
+  temperature 0 with the history of its own conversation (a multi-message conversation gets the
+  model's earlier answers).
+- Output: a canonical log (`validate` accepts it). A conversation is written only when every
+  turn was answered, so a failed one is simply absent. Progress goes to stderr, one line each.
+  `FILE.meta.json` holds the model, the endpoint type and a fingerprint (endpoint, model,
+  reasoning effort, system message); an existing output is resumed only when the fingerprint
+  matches, its conversations match the questions and the file parses, else exit 2 (the tool
+  never overwrites or deletes an output). A cap or a dead endpoint ends the run and leaves the
+  rest unattempted. Exit 0 when every question is answered, 1 when some are not (run the same
+  command again), 2 on bad input, a refused endpoint, an unreadable file or a bad output.
+- `speakeval chart REPORT --out IMAGE [--answering-model NAME]`: REPORT is a `compare --out`
+  file. Rows: the overall flagged share (any metric), the overall with judges when judges ran,
+  then each metric with paired turns, each with its n. The image says the number of paired
+  turns, the answering model, the judge model or "rules only", the two input names, how many
+  pairs the guard rules suspect of a changed fact, and the notice that scores are diagnostic
+  and not validated. The answering model is `--answering-model`, else the `model` in the
+  `.meta.json` next to both input logs of the report (they must agree); with neither the chart
+  is refused rather than drawn without it. matplotlib is the optional extra `chart`, imported
+  only when drawing (exit 2 with the install command when it is missing). Figures are the
+  report's own; nothing is recomputed.
+- The protocol is in `docs/before-after-demo.md`: the addendum comes only from the dev log and
+  the chart only from the held-out logs. The tool does not enforce it.
+- The scenario files contain no email, phone number or long identifier (a test checks that
+  redaction leaves them unchanged) and only `*.example.com` hosts.
 
 ## Ollama context size
 Ollama cuts a prompt that exceeds `num_ctx` without returning an error (it only logs a warning
@@ -575,7 +632,7 @@ prompts the server cuts.
 - The wrong-takeaway judge's effect on `interruption_robustness` is kept out of the without-judges
   share by also computing that metric's rules-only score.
 - One client for any OpenAI-compatible endpoint, local Ollama by default: no vendor SDK, no new
-  dependency (stdlib `urllib`), and nothing leaves the machine unless the user opts in twice
+  dependency (stdlib `urllib`; matplotlib is only the optional `chart` extra), and nothing leaves the machine unless the user opts in twice
   (`--judge`, then `--allow-remote`).
 - The wrong-takeaway judge is an optional layer of the simulation metric, not a `judge`-kind
   metric: it only refines cuts the rules could not decide.
@@ -645,6 +702,13 @@ prompts the server cuts.
   number of messages per turn, or a later user message depended on an earlier answer, pairs can
   drift or be unmatched; the report lists them but cannot repair them. One run per side cannot
   tell a change of the agent from the model's own variation.
+- `replay` answers each question alone (plus the history of its own conversation) at temperature
+  0 with one model: the demo's answers are that model's, not a deployed agent's. The addendum is
+  given to it as text; whether a voice stack follows the same lines is not tested. With 30 paired
+  turns a share moves in steps of about 3 points, and one replay on each side cannot separate the
+  addendum from the model's own variation (see `compare`). `--allow-remote` redacts the system
+  message and the knowledge base as well, so a knowledge base with emails or phone numbers would
+  reach the model as placeholders.
 - The guard is regex heuristics for English. It compares only numbers, times, dates, codes,
   negations and conditions: a lost name, instruction or a flipped yes/no with no negation word
   goes unseen without `--judge`. Number words are read in plain forms ("twenty-five", "two
@@ -658,6 +722,13 @@ prompts the server cuts.
   and values or words that are in the other answer; they cannot catch an invented change whose
   quotes are real and whose words differ (a reworded sentence quoted whole). Redaction before `--allow-remote` is as
   heuristic here as for the other judges; the cache can hold fragments of both answers.
+
+- `replay` goes through the judges' client rather than a second one, so remote, redaction, cache
+  and cap behave the same; the answering model and the judge model are set by two config files.
+- The output of `replay` is refused rather than merged when its settings changed: one log must
+  not mix answers made under different prompts or models.
+- `chart` reads the answering model from the replay settings files instead of the compare
+  report: `compare` reads logs only and cannot know it.
 
 ## Open questions
 - Which model should run the judges? (`qwen3:4b-instruct` on a local Ollama is the default,

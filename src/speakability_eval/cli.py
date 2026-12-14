@@ -8,6 +8,16 @@ import sys
 
 from . import __version__
 from .addendum import write_addendum
+from .answers import (
+    QuestionError,
+    ReplayError,
+    compose_system,
+    fingerprint,
+    format_result,
+    load_questions,
+)
+from .answers import replay as replay_questions
+from .chart import ChartError, chart_data, render
 from .compare import PairingError, compare_messages, format_comparison
 from .config import ConfigError, load_config
 from .guard_check import build_pairs, format_check, nothing_checked, run_check
@@ -171,6 +181,79 @@ def _guard_check(args: argparse.Namespace) -> int:
     return 2 if nothing_checked(report) else 0
 
 
+def _read_text(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) else "not UTF-8 text"
+        print(f"cannot read {path}: {reason}", file=sys.stderr)
+        return None
+
+
+def _replay(args: argparse.Namespace) -> int:
+    try:
+        questions = load_questions(args.questions)
+        config = load_config(args.config)
+    except QuestionError as exc:
+        print(f"{args.questions}: {exc}", file=sys.stderr)
+        return 2
+    except ConfigError as exc:
+        print(f"speakeval replay: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"cannot read {exc.filename or args.questions}: {exc.strerror}", file=sys.stderr)
+        return 2
+    system, knowledge = _read_text(args.system), _read_text(args.knowledge)
+    addendum = _read_text(args.addendum) if args.addendum else None
+    if system is None or knowledge is None or (args.addendum and addendum is None):
+        return 2
+    message = compose_system(system, knowledge, addendum)
+    try:
+        client = make_client(config.llm, allow_remote=args.allow_remote)
+    except LLMError as exc:
+        print(f"speakeval replay: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = replay_questions(
+            questions,
+            message,
+            client,
+            args.out,
+            config_fingerprint=fingerprint(config.llm, message),
+            context_tokens=config.llm.context_tokens,
+            progress=lambda line: print(line, file=sys.stderr, flush=True),
+        )
+    except ReplayError as exc:
+        print(f"speakeval replay: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"cannot write {exc.filename or args.out}: {exc.strerror}", file=sys.stderr)
+        return 2
+    print(format_result(result, client, args.out))
+    return 0 if result.complete else 1
+
+
+def _chart(args: argparse.Namespace) -> int:
+    try:
+        with open(args.report, encoding="utf-8") as fh:
+            report = json.load(fh)
+    except OSError as exc:
+        print(f"cannot read {args.report}: {exc.strerror}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"{args.report}: not valid JSON ({exc})", file=sys.stderr)
+        return 2
+    try:
+        data = chart_data(report, args.answering_model)
+        render(data, args.out)
+    except ChartError as exc:
+        print(f"speakeval chart: {exc}", file=sys.stderr)
+        return 2
+    print(f"Chart: {args.out} ({len(data.rows)} rows, {data.paired_turns} paired turns)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="speakeval", description=__doc__)
     p.add_argument("--version", action="version", version=f"speakeval {__version__}")
@@ -272,6 +355,49 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("log")
     x.add_argument("--out", help="write the JSONL here (default: standard output)")
     x.set_defaults(func=_export_replay)
+    y = sub.add_parser(
+        "replay",
+        help="answer saved questions with a model and write the answers as a log",
+        description="Sends each user message of the questions file (the format of export-replay) "
+        "to the model of [llm] in the config, with the system prompt, the knowledge base and "
+        "optionally an addendum as the system message, and writes a canonical log. Cached, "
+        "capped by llm.max_calls and resumable: run the same command again to answer what is "
+        "missing. Exit 0 when every question is answered, 1 when some are not, 2 on bad input.",
+    )
+    y.add_argument("questions", help="JSONL of {conversation_id, user_messages}")
+    y.add_argument("--system", required=True, metavar="FILE", help="the agent's system prompt")
+    y.add_argument("--knowledge", required=True, metavar="FILE", help="the knowledge base text")
+    y.add_argument(
+        "--addendum",
+        metavar="FILE",
+        help="lines to add to the system message, used as they are (as written by "
+        "`run --addendum`)",
+    )
+    y.add_argument("--out", required=True, help="the log to write (appended to when resuming)")
+    y.add_argument("--config", help="TOML file; its [llm] section selects the answering model")
+    y.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a non-local endpoint; text is redacted before sending",
+    )
+    y.set_defaults(func=_replay)
+    ch = sub.add_parser(
+        "chart",
+        help="draw the flagged share before and after from a compare report",
+        description="Draws the flagged share of paired turns before and after, overall and per "
+        "metric, with the paired turns, the answering model, the judge model (or rules only) "
+        "and the notice that scores are not validated. Needs the optional dependency: "
+        "uv sync --extra chart.",
+    )
+    ch.add_argument("report", help="JSON written by `speakeval compare --out`")
+    ch.add_argument("--out", required=True, help="image to write (.png, .svg or .pdf)")
+    ch.add_argument(
+        "--answering-model",
+        metavar="NAME",
+        help="the model that wrote the answers; by default read from the .meta.json files "
+        "that `speakeval replay` writes next to its logs",
+    )
+    ch.set_defaults(func=_chart)
     return p
 
 

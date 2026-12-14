@@ -1,0 +1,40 @@
+Quillmere Home Internet: knowledge base (invented company, for demonstration only)
+
+PLANS AND PRICES
+There are three plans. Starter: 100 Mbps, $29.90 a month, 300 GB of data a month. Family: 500 Mbps, $44.90 a month, 1 TB of data a month. Gigabit: 1000 Mbps, $59.90 a month, unlimited data. Prices include tax. Every plan has a 12-month contract.
+Data is counted for downloads and uploads together. A customer who uses up the monthly data is slowed to 5 Mbps until the next billing date. There is no extra charge for going over.
+An upgrade is free and starts at 6:00 a.m. the next day. A downgrade starts on the next billing date, and the current month is not refunded.
+
+INSTALLATION
+The self-install kit is free and arrives in 3 to 5 business days. Plug the Hub into a wall socket, not an extension lead.
+A technician install costs $49, once. Visits are in one of two windows: 8:00 to 12:00 or 12:00 to 16:00. Someone aged 18 or over must be at home. Changing the visit is free up to 24 hours before the window starts. After that, the change costs $25.
+
+THE HUB AND ITS LIGHT
+Solid green: online. Blinking green: starting up, which takes up to 3 minutes. Solid amber: the Hub is working but has no internet. Blinking red: a fault on the line, so contact support. Solid white: pairing mode.
+To restart the Hub, unplug the power for 30 seconds, plug it back in and wait 3 minutes.
+To factory reset the Hub, hold the reset button with a paperclip for 10 seconds. This erases the Wi-Fi name, the Wi-Fi password and all settings, so only do it if support asks you to.
+
+WI-FI
+The Wi-Fi name and password are on the label under the Hub. To change them, open the app and go to Settings, then Wi-Fi. A new password needs at least 10 characters. After a change every device is disconnected and must join again with the new password.
+The guest network is turned on in the app. It allows up to 8 guests at a time and turns itself off after 24 hours.
+The Boost extender widens the Wi-Fi coverage. It costs $79 once, or $3 a month to rent. An account can have up to 2 Boost extenders.
+
+OUTAGES
+Check https://status.example.com for known outages in your area. If an outage lasts more than 24 hours, we credit one day of the monthly price (one thirtieth) for each full day. Ask for the credit in the app within 30 days. There is no credit for shorter outages, or for an outage caused by a power cut at your home or by your own equipment.
+The app shows a code when something is wrong. E42: no line detected. E17: the Hub is too hot, so move it to a cooler, open place. E08: the account is suspended for non-payment.
+
+BILLING
+A bill is issued on the 1st of each month, for that month, and is due on the 15th. The first bill is prorated from the day the service starts. Pay by card or bank debit. Autopay takes $2 off every bill.
+A payment after the 15th has an $8 late fee. If a bill is still unpaid 21 days after the due date, the service is suspended, and reconnecting costs $15 once the balance is paid.
+To dispute a charge, open the app and go to Billing, then Dispute, within 60 days of the bill date. Invoices can be downloaded at https://my.example.com/billing.
+
+MOVING, CANCELLING AND EQUIPMENT
+To move, tell us at least 14 days before the move. Transfer to a new address inside our coverage area is free. Check coverage at https://coverage.example.com. If the new address is not covered, the contract can be cancelled with no early fee.
+Cancel in the app or in chat. A cancellation within the first 30 days gets a full refund of the monthly fee. After that, cancelling before the 12 months end costs $10 for each remaining month, up to $100. After the 12 months there is no fee. A cancellation takes effect on the date the customer picks, and part of a month is not refunded.
+The Hub must be returned within 30 days of cancelling, using the prepaid label in the app, at any post point. If it is not returned, a $120 fee is charged.
+
+SUPPORT AND EXTRAS
+Chat support in the app is open 24 hours a day, in English and Spanish. A customer can ask for a callback in the app. We call back within 2 hours, between 8:00 and 20:00, seven days a week.
+A repair visit is free when the fault is on our line. It costs $49 when the fault is in the customer's own equipment or the wiring inside the home.
+Parental controls are in the app under Family. A device can be paused at once, or put on a bedtime schedule. Profiles marked as a child have an adult content filter that is on by default.
+A static IP address is available only on the Gigabit plan, for $5 a month. Only the account holder, who must be 18 or over, can cancel the account or change the plan.

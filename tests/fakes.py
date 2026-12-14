@@ -140,3 +140,31 @@ def fact_check(*findings, preserved=None, reason="because"):
             "reason": reason,
         }
     )
+
+
+class AnswerFake:
+    """Stand-in for the client as `replay` uses it: `complete_text(messages)` with the whole
+    chat. `responder(messages)` returns the answer text or an exception; every call is kept in
+    `calls`. Cached replies are marked by `cached(messages)`."""
+
+    def __init__(self, responder, model="fake-answerer", endpoint_type="local", cached=None):
+        self.responder = responder
+        self.model = model
+        self.endpoint_type = endpoint_type
+        self.stats = LLMStats()
+        self.calls = []
+        self._cached = cached or (lambda messages: False)
+
+    def complete_text(self, messages, *, check_tokens=None):
+        self.calls.append([dict(m) for m in messages])
+        try:
+            raw = self.responder(messages)
+            if isinstance(raw, Exception):
+                raise raw
+            self.stats.calls += 1
+            if check_tokens is not None:
+                check_tokens(max(1, sum(len(m["content"]) for m in messages) // 4))
+            return Completion(raw, None, cached=self._cached(messages))
+        except LLMError as exc:
+            self.stats.count_failure(exc.reason)
+            raise

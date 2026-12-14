@@ -486,3 +486,49 @@ def test_the_network_guard_blocks_the_real_transport():
     request = HttpRequest("http://localhost:11434/v1/chat/completions", {}, b"{}", 1.0, True)
     with pytest.raises(RuntimeError, match="network access is disabled"):
         llm.urllib_transport(request)
+
+
+# --- plain-text replies (used by `replay`) ---------------------------------------------------
+
+
+def test_complete_text_returns_the_reply_as_text_without_thinking(tmp_path):
+    c, t = client(tmp_path, reply("<think>hmm</think>Unplug it for 30 seconds."))
+    done = c.complete_text(MESSAGES)
+    assert done.value == "Unplug it for 30 seconds." and not done.cached
+    assert t.bodies[0]["temperature"] == 0
+
+
+def test_complete_text_is_cached_and_redacted_like_the_json_calls(tmp_path):
+    c, t = client(tmp_path, reply("A plain answer."))
+    c.complete_text(MESSAGES)
+    again = c.complete_text(MESSAGES)
+    assert again.cached and len(t.requests) == 1 and c.stats.cache_hits == 1
+    remote, rt = client(tmp_path, reply("ok"), allow_remote=True, base_url="https://example.com/v1")
+    remote.complete_text([{"role": "user", "content": "mail me at ann@example.org"}])
+    assert "ann@example.org" not in rt.requests[0].body.decode()
+    assert "[email]" in rt.requests[0].body.decode()
+
+
+def test_complete_text_counts_an_empty_answer_as_a_failure(tmp_path):
+    c, _ = client(tmp_path, reply("<think>only thinking</think>"), cache=False)
+    with pytest.raises(LLMError) as err:
+        c.complete_text(MESSAGES)
+    assert err.value.reason == "empty_reply" and c.stats.failure_reasons == {"empty_reply": 1}
+
+
+def test_complete_text_runs_the_prompt_check(tmp_path):
+    body = (
+        200,
+        json.dumps(
+            {
+                "choices": [{"message": {"content": "answer"}}],
+                "usage": {"prompt_tokens": 4000},
+            }
+        ),
+    )
+    c, _ = client(tmp_path, body)
+    with pytest.raises(llm.LLMTruncatedError):
+        c.complete_text(
+            MESSAGES, check_tokens=lambda n: llm.check_prompt_tokens(n, 100, context_tokens=4096)
+        )
+    assert c.stats.failure_reasons == {"prompt_truncated": 1}

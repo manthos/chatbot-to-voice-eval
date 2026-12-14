@@ -11,6 +11,9 @@ dependencies = ["pyyaml>=6.0"]
 [project.scripts]
 speakeval = "speakability_eval.cli:main"
 
+[project.optional-dependencies]
+chart = ["matplotlib>=3.8"]
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
 

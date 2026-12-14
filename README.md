@@ -126,6 +126,15 @@ This is a text simulation. It does not measure real barge-in, whether people
 actually interrupt at these points, or speech-recognition errors. Timing
 uses the same words-per-minute estimate as `spoken_duration`.
 
+## Answers from a model, and a chart
+
+For a demonstration on real answers, `examples/support/` holds an invented knowledge base, a
+plain text-chat support prompt and 60 questions (30 dev, 30 held-out). `speakeval replay`
+answers questions with a model (local Ollama by default; cached and resumable), and
+`speakeval chart` draws the flagged share before and after from a `compare` report (needs
+`uv sync --extra chart`). The commands, in the order that keeps the addendum from dev and the
+chart from held-out, are in [docs/before-after-demo.md](docs/before-after-demo.md).
+
 ## Comparing before and after
 
 ```bash
@@ -136,7 +145,8 @@ uv run speakeval compare before.jsonl after.jsonl --out reports/cmp.json --adden
 
 `export-replay` writes one JSON object per conversation, `{"conversation_id", "user_messages"}`,
 with one entry per answered turn in order (an empty string marks a turn where the assistant
-spoke first). The tool never calls an agent; replaying is your own script.
+spoke first). `export-replay` never calls an agent; replay the questions with your own script,
+or with `speakeval replay` (below).
 
 `compare` scores both logs with the same config (and the same judge settings with `--judge`),
 then pairs turns by conversation id and position. A pair needs the same user text; a turn

@@ -1,6 +1,7 @@
 """One client for OpenAI-compatible chat endpoints (local Ollama by default).
 
-Used only by `speakeval run --judge`; nothing else in the tool talks to a model. The client:
+Used by the `--judge` options, `guard-check` and `replay`; nothing else in the tool talks to a
+model. The client:
 
 - sends temperature 0 and a configurable `reasoning_effort` (default "none");
 - refuses a non-local endpoint unless the caller passes `allow_remote`, and then redacts
@@ -430,6 +431,19 @@ class LLMClient(Protocol):
         check_tokens: Callable[[int], None] | None = None,
     ) -> Completion[T]: ...
 
+    def complete_text(
+        self, messages: Messages, *, check_tokens: Callable[[int], None] | None = None
+    ) -> Completion[str]: ...
+
+
+def text_reply(raw: str) -> str:
+    """A free-text reply with any thinking block removed. Raises LLMError (empty_reply) when
+    nothing is left."""
+    text = strip_reasoning(raw).strip()
+    if not text:
+        raise LLMError("the reply held no text after the thinking block", "empty_reply")
+    return text
+
 
 def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
@@ -499,8 +513,23 @@ class OpenAICompatClient:
         array of objects). `check_tokens` gets the server's prompt token count and raises
         LLMTruncatedError when the prompt was cut; such a reply is never cached, and a cached
         reply whose count fails the check is asked for again."""
+        return self._counted(messages, lambda raw: parse_reply(raw, validate, kind), check_tokens)
+
+    def complete_text(
+        self, messages: Messages, *, check_tokens: Callable[[int], None] | None = None
+    ) -> Completion[str]:
+        """Ask once and return the reply as plain text (thinking blocks removed). Same
+        redaction, cache, retries, call cap and prompt check as `complete`."""
+        return self._counted(messages, text_reply, check_tokens)
+
+    def _counted(
+        self,
+        messages: Messages,
+        parse: Callable[[str], T],
+        check_tokens: Callable[[int], None] | None,
+    ) -> Completion[T]:
         try:
-            return self._complete(messages, validate, kind, check_tokens)
+            return self._complete(messages, parse, check_tokens)
         except LLMError as exc:
             self.stats.count_failure(exc.reason)
             raise
@@ -510,8 +539,7 @@ class OpenAICompatClient:
     def _complete(
         self,
         messages: Messages,
-        validate: Callable[[Any], T],
-        kind: type,
+        parse: Callable[[str], T],
         check_tokens: Callable[[int], None] | None,
     ) -> Completion[T]:
         sent = [{"role": m["role"], "content": m["content"]} for m in messages]
@@ -523,7 +551,7 @@ class OpenAICompatClient:
             try:
                 if check_tokens is not None and tokens is not None:
                     check_tokens(tokens)
-                value = parse_reply(raw, validate, kind)
+                value = parse(raw)
             except LLMError:
                 pass  # an unusable or truncated cache entry is a miss
             else:
@@ -537,7 +565,7 @@ class OpenAICompatClient:
                 self.stats.usage_unreported += 1
             else:
                 check_tokens(tokens)  # raises for a truncated prompt; nothing is cached
-        value = parse_reply(raw, validate, kind)  # only replies that parse are cached
+        value = parse(raw)  # only replies that parse are cached
         if self._cache is not None:
             self._cache.put(key, raw, tokens)
         return Completion(value, tokens)
