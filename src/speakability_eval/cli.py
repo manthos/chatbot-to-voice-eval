@@ -8,6 +8,8 @@ import sys
 
 from . import __version__
 from .config import ConfigError, load_config
+from .llm import LLMError, make_client
+from .metrics.builtin._wrong_takeaway import WrongTakeawayJudge
 from .runner import format_summary, run_messages
 from .schema import LogValidationError, group_conversations, load_log
 
@@ -32,11 +34,14 @@ def _run(args: argparse.Namespace) -> int:
     try:
         messages = load_log(args.log)
         config = load_config(args.config)
-        report = run_messages(messages, config, source=args.log)
+        judge = None
+        if args.judge:
+            judge = WrongTakeawayJudge(make_client(config.llm, allow_remote=args.allow_remote))
+        report = run_messages(messages, config, source=args.log, judge=judge)
     except LogValidationError as exc:
         print(f"{args.log}: {exc}", file=sys.stderr)
         return 2
-    except ConfigError as exc:
+    except (ConfigError, LLMError) as exc:
         print(f"speakeval run: {exc}", file=sys.stderr)
         return 2
     except OSError as exc:
@@ -79,6 +84,18 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("log")
     r.add_argument("--config", help="TOML file selecting metrics, weights and thresholds")
     r.add_argument("--out", help="write the full JSON report here")
+    r.add_argument(
+        "--judge",
+        action="store_true",
+        help="ask a language model about cuts the rules left undetermined (off by default; "
+        "endpoint and model come from [llm] in the config, default a local Ollama server)",
+    )
+    r.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="with --judge, allow a non-local endpoint; emails, phone numbers and long "
+        "identifiers are redacted before sending",
+    )
     r.set_defaults(func=_run)
     c = sub.add_parser("compare", help="compare two runs (not built yet)")
     c.add_argument("run_a")

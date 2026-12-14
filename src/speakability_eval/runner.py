@@ -11,6 +11,10 @@ from . import __version__
 from .aggregate import describe, describe_seconds
 from .config import ConfigError, RunConfig
 from .metrics.base import Metric
+from .metrics.builtin._wrong_takeaway import WrongTakeawayJudge
+from .metrics.builtin.interruption_robustness import (
+    InterruptionRobustnessMetric,
+)
 from .metrics.builtin.interruption_robustness import summarize as summarize_interruption
 from .metrics.registry import MetricRegistry, default_registry
 from .schema import Message
@@ -23,7 +27,9 @@ EXCERPT_CHARS = 120
 RUNNABLE_KINDS = ("rule", "simulation")  # deterministic and offline; judges need a model
 
 
-def select_metrics(config: RunConfig, registry: MetricRegistry) -> list[Metric]:
+def select_metrics(
+    config: RunConfig, registry: MetricRegistry, judge: WrongTakeawayJudge | None = None
+) -> list[Metric]:
     if config.enabled is None:
         ids = [i for i in registry.ids() if registry.get(i).kind in RUNNABLE_KINDS]
     else:
@@ -46,6 +52,13 @@ def select_metrics(config: RunConfig, registry: MetricRegistry) -> list[Metric]:
                 raise ConfigError(f"{section}.{mid}: metric is not enabled or unknown")
     if not any(config.weight(m.id) > 0 for m in metrics):
         raise ConfigError("at least one enabled metric needs a weight above 0")
+    if judge is not None:
+        if not any(m.id == INTERRUPTION for m in metrics):
+            raise ConfigError(f"--judge needs the {INTERRUPTION} metric to be enabled")
+        metrics = [
+            m.with_judge(judge) if isinstance(m, InterruptionRobustnessMetric) else m
+            for m in metrics
+        ]
     return metrics
 
 
@@ -63,9 +76,10 @@ def run_messages(
     config: RunConfig,
     registry: MetricRegistry | None = None,
     source: str = "",
+    judge: WrongTakeawayJudge | None = None,
 ) -> dict[str, Any]:
     registry = registry or default_registry()
-    metrics = select_metrics(config, registry)
+    metrics = select_metrics(config, registry, judge)
     conversations = build_turns(messages)
 
     settings = config.metric_settings()
@@ -178,6 +192,7 @@ def run_messages(
         "input": source,
         "config": config.as_dict(),
         "metrics": [{"id": m.id, "version": m.version, "kind": m.kind} for m in metrics],
+        "judge": judge.report() if judge is not None else None,
         "summary": {
             "conversations": len(conversations),
             "turns": len(turns_out),
@@ -234,6 +249,7 @@ def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
             f"p90 {d['p90']:.1f}  max {d['max']:.1f}  total {d['total']:.0f}"
         )
     out += _interruption_lines(s.get("interruption"))
+    out += _judge_lines(report.get("judge"))
     if report["worst_turns"]:
         out += ["", "Worst turns (lowest metric score first)"]
         for w in report["worst_turns"]:
@@ -286,4 +302,32 @@ def _interruption_lines(ir: dict[str, Any] | None) -> list[str]:
         "  turns with a risky cut  "
         + "  ".join(f"{sev} {t[sev]['turns']}/{n} ({t[sev]['share']:.0%})" for sev in t)
     )
+    return out
+
+
+def _judge_lines(j: dict[str, Any] | None) -> list[str]:
+    if not j:
+        return []
+    out = [
+        "",
+        f"Wrong-takeaway judge (undetermined cuts only)  model {j['model']}  "
+        f"endpoint {j['endpoint_type']}"
+        + ("  (answers redacted before sending)" if j["redaction"] else ""),
+        "  " + j["notice"],
+        f"  calls {j['calls']}  cache hits {j['cache_hits']}  failures {j['failures']}  "
+        f"retries {j['retries']}",
+        f"  undetermined cuts {j['undetermined_cuts']} -> {j['unique_requests']} distinct "
+        f"request(s); misleading {j['misleading_cuts']}, not misleading "
+        f"{j['not_misleading_cuts']}, still undetermined {j['left_undetermined_cuts']}",
+    ]
+    if j["refused_endpoint_down"]:
+        out.append(
+            f"  the endpoint stopped answering: {j['refused_endpoint_down']} request(s) were "
+            "not sent; those cuts stay undetermined"
+        )
+    if j["refused_over_cap"]:
+        out.append(
+            f"  call cap reached: {j['refused_over_cap']} request(s) were not sent; those cuts "
+            "stay undetermined (raise llm.max_calls)"
+        )
     return out

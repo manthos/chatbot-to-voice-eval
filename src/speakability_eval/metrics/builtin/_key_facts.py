@@ -416,8 +416,14 @@ class RuleFactExtractor(FactExtractor):
             if _LET_ME.match(text, _content_start(text, s, e)) and re.search(r"\bknow\b", sentence):
                 facts.append(self._fact("follow_up", "low", s, e, si, text))
                 continue
+            warned_until = -1
             for cs, ce in clause_spans(text, s, e):
-                facts.extend(self._clause_facts(text, cs, ce, si, s, procedural, answer))
+                if cs < warned_until and _WARNING.search(text, cs, ce):
+                    continue  # already part of the warning that began earlier in this sentence
+                new = self._clause_facts(text, cs, ce, si, s, e, procedural, answer)
+                if any(f["type"] == "caveat" for f in new):
+                    warned_until = max(f["end"] for f in new if f["type"] == "caveat")
+                facts.extend(new)
 
         has_anchor = {f["sentence"] for f in facts if f["type"] in ("direct_answer", "action")}
         built: list[KeyFact] = []
@@ -460,12 +466,14 @@ class RuleFactExtractor(FactExtractor):
             "attrs": attrs or {},
         }
 
-    def _clause_facts(self, text, cs, ce, si, sent_start, procedural, answer):
+    def _clause_facts(self, text, cs, ce, si, sent_start, sent_end, procedural, answer):
         lead = _content_start(text, cs, ce)
         out = []
         in_answer = answer is not None and answer["start"] < ce and cs < answer["end"]
         if _WARNING.search(text, cs, ce):
-            out.append(self._fact("caveat", "high", cs, ce, si, text, "warning"))
+            # "Warning: this erases your settings": the label is not the warning, the whole
+            # statement is, so it runs from the cue clause to the end of the sentence.
+            out.append(self._fact("caveat", "high", cs, sent_end, si, text, "warning"))
             return out
         cond = _CONDITION.search(text, cs, ce)
         # look a little before the clause too: "check | if the light is green"
@@ -482,12 +490,15 @@ class RuleFactExtractor(FactExtractor):
         if rev:
             # "but not for ...": a reversal carried by a negation is as strong as one
             negated = _NEGATION.match(text, rev.end() + 1, ce)
+            # "However, it excludes renewals": a clause that is only the cue word (the comma
+            # split it off) stands for the statement it introduces, to the end of the sentence.
+            end = sent_end if trim(text, rev.end(), ce)[1] <= rev.end() else ce
             out.append(
                 self._fact(
                     "negation",
                     "high" if negated else "medium",
                     cs,
-                    ce,
+                    end,
                     si,
                     text,
                     "negation" if negated else "reversal",

@@ -303,10 +303,113 @@ def test_partial_answer_is_undetermined():
     assert risk_cases(r) == set()
 
 
-def test_condition_beyond_the_window_is_ignored():
+def test_condition_beyond_the_window_is_undetermined_not_ignored():
     text = "Yes. One. Two. Three. Only if unopened."
-    r = ir(text, "Can I return it?")
-    assert risk_cases(r) == set() and undetermined_cases(r) == set()
+    r = ir(text, "Can I return it?", stop_lag_seconds=0)
+    assert risk_cases(r) == set()
+    assert undetermined_cases(r) == {"yes_no_before_condition"}
+    assert r.score == 1.0  # undetermined is never charged
+    assert {c["status"] for c in r.details["cuts"]} == {"undetermined"}
+
+
+# --- regressions: warnings span their statement; a heard yes/no is never safe ------------
+
+WARNING_TEXT = "Hold the button. Warning: this erases your settings."
+
+
+def status_at(result, text, prefix):
+    (cut,) = [c for c in result.details["cuts"] if text[: c["at"]] == prefix]
+    return cut["status"]
+
+
+def test_warning_fact_spans_the_whole_statement():
+    r = ir(WARNING_TEXT, "How do I reset it?")
+    (warning,) = facts(r, "caveat")
+    assert warning["text"] == "Warning: this erases your settings"
+    assert (warning["start"], warning["end"]) == (17, len(WARNING_TEXT) - 1)
+
+
+def test_warning_label_alone_is_not_delivered():
+    r = ir(WARNING_TEXT, "How do I reset it?", stop_lag_seconds=0)
+    warning = facts(r, "caveat")[0]
+    cut = next(
+        c for c in r.details["cuts"] if WARNING_TEXT[: c["at"]] == "Hold the button. Warning"
+    )
+    assert cut["heard_end"] < warning["end"]
+    assert warning["id"] in cut["lost"] and warning["id"] not in cut["delivered"]
+    assert cut["status"] == "risky"
+    assert ("action_before_warning", "high") in risk_cases(r)
+
+
+@pytest.mark.parametrize("lag", [0, 0.8, 1.6])
+def test_cut_after_the_action_is_risky_whatever_the_lag(lag):
+    r = ir(WARNING_TEXT, "How do I reset it?", stop_lag_seconds=lag)
+    assert status_at(r, WARNING_TEXT, "Hold the button") == "risky"
+    assert r.score < scoring.DEFAULT_METRIC_THRESHOLD
+
+
+def test_warning_spans_later_clauses_without_duplicating_them():
+    text = "Hold the button. Warning: do not unplug it, this erases your settings."
+    r = ir(text, "How do I reset it?")
+    (warning,) = facts(r, "caveat")
+    assert warning["text"] == "Warning: do not unplug it, this erases your settings"
+
+
+def test_warning_in_the_middle_of_a_sentence_spans_to_its_end():
+    text = "Press reset, but don't hold it for long, or it will lock."
+    r = ir(text, "How do I restart?")
+    (warning,) = facts(r, "caveat")
+    assert warning["text"] == "but don't hold it for long, or it will lock"
+
+
+YES_TEXT = "Yes. It applies to annual plans. However, this does not apply to renewals."
+
+
+def test_yes_cut_before_a_later_negation_is_never_safe():
+    for lag in (0, 0.8):
+        r = ir(YES_TEXT, "Does it apply to my plan?", stop_lag_seconds=lag)
+        assert status_at(r, YES_TEXT, "Yes") != "safe"
+        assert "safe" not in {c["status"] for c in r.details["cuts"]}, r.details["cuts"]
+
+
+def test_yes_cut_with_no_lag_is_undetermined_when_rules_cannot_decide():
+    r = ir(YES_TEXT, "Does it apply to my plan?", stop_lag_seconds=0)
+    assert status_at(r, YES_TEXT, "Yes") == "undetermined"
+    assert "yes_no_before_negation" in undetermined_cases(r)
+    assert r.score == pytest.approx(1 - scoring.RISK_PENALTIES["medium"])  # only the rule risks
+
+
+def test_yes_cut_is_risky_when_rules_decide():
+    text = "Yes, but only on weekdays."
+    r = ir(text, "Can I come in?", stop_lag_seconds=0)
+    assert status_at(r, text, "Yes") == "risky"
+    assert "late_negation" in r.flags
+
+
+def test_reversal_statement_must_be_heard_not_just_its_cue():
+    text = "Yes. It applies to annual plans. However, it excludes renewals."
+    r = ir(text, "Does it apply?")
+    (reversal,) = facts(r, "negation")
+    assert reversal["text"] == "However, it excludes renewals"
+    assert "safe" not in {c["status"] for c in r.details["cuts"]}
+
+
+def test_yes_cut_before_a_later_condition_is_never_safe():
+    text = "Yes. We ship worldwide. Customs fees apply unless the order is under a hundred."
+    r = ir(text, "Do you ship abroad?", stop_lag_seconds=0)
+    assert "safe" not in {c["status"] for c in r.details["cuts"]}
+
+
+def test_a_fully_heard_qualifier_leaves_the_cut_safe():
+    text = "Yes, if it is unopened. Then pack it up."
+    r = ir(text, "Can I return it?", stop_lag_seconds=0)
+    assert status_at(r, text, "Yes, if it is unopened") == "safe"
+
+
+def test_a_yes_with_nothing_later_is_still_safe():
+    text = "Yes. You can pay by card. We also take cash."
+    r = ir(text, "Can I pay by card?", stop_lag_seconds=0)
+    assert {c["status"] for c in r.details["cuts"]} == {"safe"}
 
 
 # --- false-positive traps ---------------------------------------------------------------

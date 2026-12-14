@@ -13,6 +13,10 @@ as safe or risky.
 
 It does not measure real barge-in, whether people interrupt at these points, or speech
 recognition errors. Key facts come from `_key_facts.RuleFactExtractor`.
+
+With a `WrongTakeawayJudge` (only `speakeval run --judge`), each undetermined cut is put to a
+language model; a misleading verdict becomes a `wrong_takeaway` risk, a clean one settles the
+cut as safe, and a failed call leaves it undetermined.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from ._key_facts import (
     clause_spans,
     trim,
 )
+from ._wrong_takeaway import WrongTakeawayJudge
 from .spoken_duration import _LIST_MARK, mask_markup, sentences, spoken_units
 
 FIXES = {
@@ -58,6 +63,10 @@ FIXES = {
     "late_negation": (
         "Put 'not', 'only' and 'but' early; never state a claim and take it back at the end "
         "of the sentence."
+    ),
+    scoring.JUDGE_CASE: (
+        "Put every condition, exception and warning before or inside the claim it limits, so "
+        "that someone who stops listening early is not misled."
     ),
 }
 
@@ -332,6 +341,26 @@ def evaluate_cut(
                 f"heard the claim before '{text[cue_start:cue_end]}'",
             )
         )
+
+    # 5. a yes or no heard, but a later condition, negation or reversal was not: whatever the
+    # rules above decided, the cut is never safe. What they did not decide is left undetermined.
+    if answer is not None and answer.label == "yes_no" and is_heard(answer):
+        decided = {i for r in risks for i in r.facts} | {i for u in unsure for i in u.facts}
+        decided.discard(answer.id)
+        pending = [
+            f
+            for f in facts
+            if f.type in ("condition", "negation") and f.start >= answer.end and not is_heard(f)
+        ]
+        holders = [f for f in pending if f.id in decided]  # a nested fact is part of its holder
+        for f in pending:
+            if f.id in decided or any(g.start <= f.start and f.end <= g.end for g in holders):
+                continue
+            holders.append(f)
+            case = "yes_no_before_condition" if f.type == "condition" else "yes_no_before_negation"
+            unsure.append(
+                Undetermined(case, (answer.id, f.id), f"'{f.text}' may change '{answer.text}'")
+            )
     return risks, unsure
 
 
@@ -358,6 +387,24 @@ def _worst_key(cut: dict[str, Any]) -> tuple:
     )
 
 
+@dataclass
+class _Evaluated:
+    """One cut with what the rules found, and what the judge made of it if it was asked."""
+
+    cut: CutPoint
+    heard: int
+    risks: list[Risk]
+    unsure: list[Undetermined]
+    judge: dict[str, Any] | None = None
+    judged_safe: bool = False
+
+    @property
+    def status(self) -> str:
+        if self.risks:
+            return "risky"
+        return "undetermined" if self.unsure and not self.judged_safe else "safe"
+
+
 class InterruptionRobustnessMetric(Metric):
     id = "interruption_robustness"
     version = "0.1.0"
@@ -369,10 +416,18 @@ class InterruptionRobustnessMetric(Metric):
     _default_extractor: ClassVar[FactExtractor] = RuleFactExtractor()
 
     def __init__(
-        self, extractor: FactExtractor | None = None, confirmer: FactConfirmer | None = None
+        self,
+        extractor: FactExtractor | None = None,
+        confirmer: FactConfirmer | None = None,
+        judge: WrongTakeawayJudge | None = None,
     ) -> None:
         self.extractor = extractor or self._default_extractor
         self.confirmer = confirmer
+        self.judge = judge
+
+    def with_judge(self, judge: WrongTakeawayJudge | None) -> InterruptionRobustnessMetric:
+        """A copy of this metric that asks `judge` about its undetermined cuts."""
+        return InterruptionRobustnessMetric(self.extractor, self.confirmer, judge)
 
     def applies_to(self, turn: Turn, context: Context) -> bool:
         return turn.role == "assistant" and bool(turn.text.strip())
@@ -390,12 +445,19 @@ class InterruptionRobustnessMetric(Metric):
         ex = self.extract(turn)
         answer = ex.answer()
 
-        cuts_out: list[dict[str, Any]] = []
-        distinct: dict[tuple, Risk] = {}
+        evaluated: list[_Evaluated] = []
         for cut in cut_points(text, timeline, settings):
             heard = timeline.heard_end(cut.pos, settings.lag_words)
             risks, unsure = evaluate_cut(ex, text, cut.pos, heard, timeline)
-            for r in risks:
+            evaluated.append(_Evaluated(cut, heard, risks, unsure))
+        if self.judge is not None:
+            self._ask_judge(evaluated, ex, turn.user_text, text)
+
+        cuts_out: list[dict[str, Any]] = []
+        distinct: dict[tuple, Risk] = {}
+        for ev in evaluated:
+            cut, heard = ev.cut, ev.heard
+            for r in ev.risks:
                 key = (r.case, r.facts, r.span)
                 old = distinct.get(key)
                 if (
@@ -403,32 +465,32 @@ class InterruptionRobustnessMetric(Metric):
                     or scoring.SEVERITY_RANK[r.severity] > scoring.SEVERITY_RANK[old.severity]
                 ):
                     distinct[key] = r
-            status = "risky" if risks else "undetermined" if unsure else "safe"
-            cuts_out.append(
-                {
-                    "at": cut.pos,
-                    "kinds": list(cut.kinds),
-                    "seconds": timeline.seconds_at(cut.pos),
-                    "heard_end": heard,
-                    "heard_seconds": timeline.seconds_at(heard),
-                    "delivered": [f.id for f in ex.facts if f.end <= heard],
-                    "lost": [f.id for f in ex.facts if f.end > heard],
-                    "coverage": _coverage(ex.facts, heard),
-                    "status": status,
-                    "risks": [
-                        {
-                            "case": r.case,
-                            "severity": r.severity,
-                            "facts": list(r.facts),
-                            "reason": r.reason,
-                        }
-                        for r in risks
-                    ],
-                    "undetermined": [
-                        {"case": u.case, "facts": list(u.facts), "reason": u.reason} for u in unsure
-                    ],
-                }
-            )
+            cut_out = {
+                "at": cut.pos,
+                "kinds": list(cut.kinds),
+                "seconds": timeline.seconds_at(cut.pos),
+                "heard_end": heard,
+                "heard_seconds": timeline.seconds_at(heard),
+                "delivered": [f.id for f in ex.facts if f.end <= heard],
+                "lost": [f.id for f in ex.facts if f.end > heard],
+                "coverage": _coverage(ex.facts, heard),
+                "status": ev.status,
+                "risks": [
+                    {
+                        "case": r.case,
+                        "severity": r.severity,
+                        "facts": list(r.facts),
+                        "reason": r.reason,
+                    }
+                    for r in ev.risks
+                ],
+                "undetermined": [
+                    {"case": u.case, "facts": list(u.facts), "reason": u.reason} for u in ev.unsure
+                ],
+            }
+            if ev.judge is not None:
+                cut_out["judge"] = ev.judge
+            cuts_out.append(cut_out)
 
         f = Findings(text)
         for r in sorted(distinct.values(), key=lambda r: r.span):
@@ -496,7 +558,44 @@ class InterruptionRobustnessMetric(Metric):
                 for c in worst
             ],
         }
+        if self.judge is not None:
+            judged = [ev.judge for ev in evaluated if ev.judge is not None]
+            details["judge"] = {
+                "cuts_judged": sum(j["status"] == "judged" for j in judged),
+                "misleading": sum(j.get("misleading") is True for j in judged),
+                "not_misleading": sum(j.get("misleading") is False for j in judged),
+                "failed": sum(j["status"] == "failed" for j in judged),
+            }
         return f.finish(FIXES, details)
+
+    def _ask_judge(
+        self, evaluated: Sequence[_Evaluated], ex: Extraction, question: str, text: str
+    ) -> None:
+        """Put each undetermined cut to the judge and apply its verdict to the cut."""
+        assert self.judge is not None
+        for ev in evaluated:
+            if ev.risks or not ev.unsure:
+                continue  # only cuts the rules could not decide
+            verdict = self.judge.judge(question, text[: ev.heard], text)
+            if verdict is None:
+                ev.judge = {"status": "failed"}
+                continue
+            ev.judge = {"status": "judged", **verdict.as_dict()}
+            if not verdict.misleading:
+                ev.judged_safe = True
+                continue
+            ids = tuple(sorted({i for u in ev.unsure for i in u.facts}))
+            spans = [(f.start, f.end) for f in ex.facts if f.id in ids]
+            span = (min(a for a, _ in spans), max(b for _, b in spans)) if spans else (0, ev.heard)
+            ev.risks.append(
+                Risk(
+                    scoring.JUDGE_CASE,
+                    verdict.severity,
+                    ids,
+                    span,
+                    verdict.reason or "judged misleading",
+                )
+            )
 
 
 # --- run-level summary ------------------------------------------------------------------

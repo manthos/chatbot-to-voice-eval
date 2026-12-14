@@ -3,11 +3,13 @@
 An offline command-line tool that checks saved chatbot or text-agent answers
 for speakability, before the agent becomes a voice agent. It reads a JSONL log
 and produces per-turn scores, a report and suggested voice-prompt lines.
-It does no audio work and never calls a live agent or a model.
+It does no audio work and never calls a live agent. It calls a model only when you
+pass `--judge` (see below).
 
 Status: rule metrics (markup, URLs and codes, lists and tables, visual
 references, rich elements, numbers and dates, spoken duration) and one
-simulation metric (`interruption_robustness`) are built. The LLM judge metrics
+simulation metric (`interruption_robustness`) are built, with an optional
+wrong-takeaway judge for cuts the rules cannot decide. The LLM judge metrics
 and `compare` are not built yet. Scores are diagnostic and not validated
 against human listeners.
 
@@ -49,6 +51,39 @@ coverage figure and a status of safe, risky or undetermined. Risks are:
 
 Cut points, seconds, word-boundary cuts and the lag can be set under
 `[interruption_robustness]` in the config.
+
+A heard yes or no is never marked safe while a later condition, negation or
+reversal has not been heard: the cut is risky when a rule decides it and
+undetermined otherwise.
+
+### Wrong-takeaway judge (`--judge`, off by default)
+
+`speakeval run FILE.jsonl --judge` asks a language model about the undetermined
+cuts only. It sees the user question, what the listener heard and the full
+answer, and returns whether the heard part is misleading, how severe that is and
+a one-line reason. A misleading verdict becomes a risk and is scored; a clean
+verdict settles the cut; a failed call leaves it undetermined and is counted.
+Identical heard prefixes are asked once. The report records the model, endpoint
+type, calls, cache hits and failures.
+
+The endpoint is any OpenAI-compatible chat API, set under `[llm]` in the config.
+The default is a local Ollama server with `qwen3:4b`:
+
+```toml
+[llm]
+base_url = "http://localhost:11434/v1"
+model = "qwen3:4b"
+api_key_env = "MY_API_KEY"   # name of an environment variable; the key never goes in a file
+reasoning_effort = "none"
+max_calls = 200
+```
+
+A host that is not on this machine is refused unless you also pass
+`--allow-remote`; emails, phone numbers and long identifiers are then redacted
+before anything is sent (a heuristic, not a guarantee). Replies are cached in
+`.speakeval-cache/`, which is git-ignored and may hold fragments of your
+answers. Verdicts are one small model's opinion and are not validated against
+human listeners.
 
 This is a text simulation. It does not measure real barge-in, whether people
 actually interrupt at these points, or speech-recognition errors. Timing

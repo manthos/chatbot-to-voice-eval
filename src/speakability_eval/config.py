@@ -15,6 +15,16 @@ seconds = [2, 4, 6, 10]   # cut after this much estimated speech
 word_boundaries = false   # also cut after every word
 stop_lag_seconds = 0.8    # words still spoken after the interruption
 
+[llm]                     # only used by `speakeval run --judge`
+base_url = "http://localhost:11434/v1"   # any OpenAI-compatible chat endpoint
+model = "qwen3:4b"
+api_key_env = "MY_API_KEY"   # NAME of an environment variable holding the key; default none
+reasoning_effort = "none"    # none, minimal, low, medium, high, or "" to omit the parameter
+timeout_seconds = 120
+retries = 2               # extra attempts after the first
+max_calls = 200           # requests per run, retries included; cache hits are free
+cache_dir = ".speakeval-cache"   # git-ignored; "" turns the cache off
+
 [metrics]
 enabled = ["markup", "structure"]   # default: every rule and simulation metric
 
@@ -34,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from . import scoring
+from .llm import LLMConfig, LLMSetupError, endpoint_host
 
 
 class ConfigError(ValueError):
@@ -44,6 +55,16 @@ _SECTIONS = {
     "run": {"max_share_flagged", "worst_turns"},
     "spoken_duration": {"words_per_minute", "max_turn_seconds", "max_sentence_words"},
     "interruption_robustness": {"cut_points", "seconds", "word_boundaries", "stop_lag_seconds"},
+    "llm": {
+        "base_url",
+        "model",
+        "api_key_env",
+        "reasoning_effort",
+        "timeout_seconds",
+        "retries",
+        "max_calls",
+        "cache_dir",
+    },
     "metrics": {"enabled"},
     "weights": None,
     "thresholds": None,
@@ -64,6 +85,7 @@ class RunConfig:
     cut_seconds: tuple[float, ...] = scoring.DEFAULT_CUT_SECONDS
     word_boundaries: bool = scoring.DEFAULT_WORD_BOUNDARY_CUTS
     stop_lag_seconds: float = scoring.DEFAULT_STOP_LAG_SECONDS
+    llm: LLMConfig = field(default_factory=LLMConfig)
 
     def weight(self, metric_id: str) -> float:
         return self.weights.get(metric_id, scoring.DEFAULT_WEIGHT)
@@ -100,6 +122,7 @@ class RunConfig:
                 "max_sentence_words": self.max_sentence_words,
             },
             "interruption_robustness": self._interruption(),
+            "llm": self.llm.as_dict(),
             "metrics": {"enabled": list(self.enabled) if self.enabled is not None else "all"},
             "weights": dict(self.weights),
             "thresholds": dict(self.thresholds),
@@ -154,6 +177,7 @@ def parse_config(data: dict[str, Any]) -> RunConfig:
             speech["max_sentence_words"], "spoken_duration.max_sentence_words", 1
         )
     kwargs.update(_parse_interruption(data.get("interruption_robustness", {})))
+    kwargs["llm"] = _parse_llm(data.get("llm", {}))
     enabled = data.get("metrics", {}).get("enabled")
     if enabled is not None:
         if not isinstance(enabled, list) or not all(isinstance(x, str) for x in enabled):
@@ -198,6 +222,49 @@ def _parse_interruption(sec: dict[str, Any]) -> dict[str, Any]:
             sec["stop_lag_seconds"], f"{where}.stop_lag_seconds", 0, 10
         )
     return out
+
+
+def _text(value: Any, where: str, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value.strip()):
+        raise ConfigError(f"{where}: must be a non-empty string")
+    return value.strip()
+
+
+def _parse_llm(sec: dict[str, Any]) -> LLMConfig:
+    where = "llm"
+    kwargs: dict[str, Any] = {}
+    if "base_url" in sec:
+        kwargs["base_url"] = _text(sec["base_url"], f"{where}.base_url")
+        try:
+            endpoint_host(kwargs["base_url"])
+        except LLMSetupError as exc:
+            raise ConfigError(f"{where}.{exc}") from exc
+    if "model" in sec:
+        kwargs["model"] = _text(sec["model"], f"{where}.model")
+    if "api_key_env" in sec:
+        name = _text(sec["api_key_env"], f"{where}.api_key_env")
+        if not name.isidentifier():
+            raise ConfigError(
+                f"{where}.api_key_env: must be the name of an environment variable, not the key"
+            )
+        kwargs["api_key_env"] = name
+    if "reasoning_effort" in sec:
+        effort = _text(sec["reasoning_effort"], f"{where}.reasoning_effort", allow_empty=True)
+        if effort and effort not in scoring.LLM_REASONING_EFFORTS:
+            raise ConfigError(
+                f"{where}.reasoning_effort: must be one of "
+                f"{', '.join(scoring.LLM_REASONING_EFFORTS)} or empty"
+            )
+        kwargs["reasoning_effort"] = effort
+    if "timeout_seconds" in sec:
+        kwargs["timeout_seconds"] = _number(sec["timeout_seconds"], f"{where}.timeout_seconds", 1)
+    if "retries" in sec:
+        kwargs["retries"] = _whole(sec["retries"], f"{where}.retries", 0)
+    if "max_calls" in sec:
+        kwargs["max_calls"] = _whole(sec["max_calls"], f"{where}.max_calls", 0)
+    if "cache_dir" in sec:
+        kwargs["cache_dir"] = _text(sec["cache_dir"], f"{where}.cache_dir", allow_empty=True)
+    return LLMConfig(**kwargs)
 
 
 def load_config(path: str | Path | None) -> RunConfig:

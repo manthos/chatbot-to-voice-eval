@@ -127,7 +127,9 @@ DEFAULT_STOP_LAG_SECONDS = 0.8
 FACT_IMPORTANCE_WEIGHTS = {"high": 3.0, "medium": 2.0, "low": 1.0}
 # A condition or warning in the same sentence as the answer or action, or at the start of
 # the next one, belongs to it (a risk when missed); one this many sentences later may or may
-# not (the cut is undetermined); anything further away is treated as unrelated.
+# not (the cut is undetermined). For a heard yes or no, a condition, negation or reversal
+# anywhere later is never ignored: when the rules cannot tie it to the answer, the cut is
+# undetermined too. Warnings further away than this are still treated as unrelated.
 ASSOCIATION_UNDETERMINED_SENTENCES = 2
 # Each distinct risk (case and fact) is charged once, at its highest severity.
 RISK_PENALTIES = {"high": 0.3, "medium": 0.15, "low": 0.05}
@@ -138,6 +140,27 @@ ANSWER_START_FREE_SECONDS = 3.0
 LATE_ANSWER_PENALTY_PER_SECOND = 0.05
 LATE_ANSWER_MAX_PENALTY = 0.4
 WORST_CUTS = 3
+
+# Wrong-takeaway judge (`run --judge`) and the LLM client behind it. The judge looks only at
+# cuts the rules left undetermined; its severity is charged like any other risk.
+JUDGE_CASE = "wrong_takeaway"
+DEFAULT_LLM_BASE_URL = "http://localhost:11434/v1"  # a local Ollama server
+DEFAULT_LLM_MODEL = "qwen3:4b"
+DEFAULT_LLM_REASONING_EFFORT = "none"
+LLM_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")  # "" sends none at all
+LLM_TEMPERATURE = 0
+DEFAULT_LLM_TIMEOUT_SECONDS = 120.0  # a local model may need to load first
+DEFAULT_LLM_RETRIES = 2  # extra attempts after the first, for network errors, 429 and 5xx
+DEFAULT_LLM_MAX_CALLS = 200  # requests sent per run, retries included; cache hits are free
+DEFAULT_LLM_CACHE_DIR = ".speakeval-cache"  # git-ignored; "" turns the cache off
+LLM_RETRY_BACKOFF_SECONDS = 0.5  # doubled after each failed attempt
+LLM_MAX_CONSECUTIVE_FAILURES = 3  # then the endpoint counts as down for the rest of the run
+JUDGE_REASON_CHARS = 240
+# Redaction before text goes to a non-local endpoint.
+REDACT_ID_MIN_CHARS = 12  # a token with a digit this long is an identifier
+REDACT_DIGITS_MIN = 9  # a bare digit run this long is an identifier
+REDACT_PHONE_MIN_DIGITS = 7
+REDACT_PHONE_MAX_DIGITS = 15
 
 # Run level.
 DEFAULT_WEIGHT = 1.0
