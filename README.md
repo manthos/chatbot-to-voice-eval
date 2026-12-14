@@ -9,9 +9,9 @@ pass `--judge` (see below).
 Status: rule metrics (markup, URLs and codes, lists and tables, visual
 references, rich elements, numbers and dates, spoken duration) and one
 simulation metric (`interruption_robustness`) are built, with an optional
-wrong-takeaway judge for cuts the rules cannot decide. The LLM judge metrics
-and `compare` are not built yet. Scores are diagnostic and not validated
-against human listeners.
+wrong-takeaway judge for cuts the rules cannot decide, two optional conversation
+judges, and `compare` for a log before and after a change, with a check that the facts
+survived. Scores are diagnostic and not validated against human listeners.
 
 ## Quick start
 
@@ -20,6 +20,9 @@ uv sync
 uv run speakeval validate examples/sample.jsonl
 uv run speakeval run examples/sample.jsonl
 uv run speakeval run examples/sample.jsonl --config run.toml --out reports/run.json
+uv run speakeval run examples/sample.jsonl --addendum addendum.txt
+uv run speakeval compare examples/before.jsonl examples/after.jsonl
+uv run speakeval export-replay examples/before.jsonl --out questions.jsonl
 uv run pytest
 uv run ruff check .
 ```
@@ -119,6 +122,60 @@ human listeners.
 This is a text simulation. It does not measure real barge-in, whether people
 actually interrupt at these points, or speech-recognition errors. Timing
 uses the same words-per-minute estimate as `spoken_duration`.
+
+## Comparing before and after
+
+```bash
+uv run speakeval export-replay before.jsonl --out questions.jsonl   # your replay script's input
+# ... replay the questions against the changed agent and log the answers as after.jsonl ...
+uv run speakeval compare before.jsonl after.jsonl --out reports/cmp.json --addendum addendum.txt
+```
+
+`export-replay` writes one JSON object per conversation, `{"conversation_id", "user_messages"}`,
+with one entry per answered turn in order (an empty string marks a turn where the assistant
+spoke first). The tool never calls an agent; replaying is your own script.
+
+`compare` scores both logs with the same config (and the same judge settings with `--judge`),
+then pairs turns by conversation id and position. A pair needs the same user text; a turn
+without a partner, or with different user text, is listed and left out instead of being paired.
+For the paired turns it reports, per metric, the flagged share before and after, the
+difference (negative is better) and how many turns were fixed, newly flagged or unchanged; the
+spoken-seconds distributions before and after; and the newly flagged turns. A metric counts for
+a pair only when both sides scored it. Exit code 0 means the comparison ran, 2 bad input.
+
+With `--judge` each log gets its own client built from the same `[llm]` settings (so each has
+its own `max_calls` cap, and a compare can send up to three times the cap) and a third client
+does the fact check; replies are cached, so a repeated compare costs nothing. Without `--judge`
+nothing leaves the machine.
+
+One run on each side shows no causal effect, and replaying the same user messages against a
+changed agent only approximates a multi-turn conversation, since later user messages were
+written for the earlier answers. The report and console say so. `examples/before.jsonl` and
+`examples/after.jsonl` are a small synthetic pair: one turn fixed, one newly flagged, one with a
+planted fact change.
+
+### Correctness guard
+
+A rewrite can sound better by losing something. Next to the voice result, `compare` always runs
+a rule check on each pair for numbers, quantities, times, dates, phone-number-like codes,
+negations and conditions that disappeared, appeared or changed. Equivalent spoken forms are
+accepted (`14:30` and "two thirty p.m.", `5 km` and "five kilometers", `05/01/2026` and
+"January fifth, twenty twenty-six"). Each finding is `suspected` or, when the rules cannot decide
+(a unit dropped, a conversion rounded, a condition reworded), `undetermined`.
+
+With `--judge` a model also reads each pair whose text differs and lists missing, changed or
+added key facts; it can add suspicion but never clears a rule finding. The guard changes no score
+and no flagged share. Its one effect: a turn with a suspected fact change is not counted as
+fixed (it is shown as "fixed, but a fact change is suspected"). It is a heuristic for English
+and does not read meaning: a lost name or instruction goes unseen without `--judge`, and a
+model's check is one small model's opinion, not validated.
+
+### Voice-prompt addendum
+
+`--addendum FILE` on `run` and `compare` writes the suggested voice-prompt lines as `- line`
+entries, most frequent first, each line counted once per turn and near-duplicates merged (lines
+that share most of their words). For `compare` the lines are the ones still suggested for the
+after log.
 
 ## Log format
 

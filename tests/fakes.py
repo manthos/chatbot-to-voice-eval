@@ -84,3 +84,55 @@ def entries(*rows):
             entry["failure_modes"] = modes[0]
         out.append(entry)
     return json.dumps(out)
+
+
+class CompareFake:
+    """One fake for everything `compare --judge` asks of a client: the conversation judges
+    (a single user message: `judge(prompt)` returns the raw reply) and the fact check of a pair
+    (system and user message: `guard(payload)` gets {"question", "before", "after"}). Either
+    may return an exception instead of a reply."""
+
+    def __init__(self, judge=None, guard=None, model="fake-model", endpoint_type="local"):
+        self.judge = judge
+        self.guard = guard
+        self.model = model
+        self.endpoint_type = endpoint_type
+        self.stats = LLMStats()
+        self.prompts = []
+        self.payloads = []
+
+    def complete(self, messages, validate, *, kind=dict, check_tokens=None):
+        try:
+            if len(messages) == 1:
+                prompt = messages[0]["content"]
+                self.prompts.append(prompt)
+                raw = self.judge(prompt)
+            else:
+                payload = json.loads(messages[-1]["content"])
+                self.payloads.append(payload)
+                raw = self.guard(payload)
+            if isinstance(raw, Exception):
+                raise raw
+            self.stats.calls += 1
+            used = max(1, len(messages[-1]["content"]) // 4)
+            if check_tokens is not None:
+                check_tokens(used)
+            return Completion(parse_reply(raw, validate, kind), used)
+        except LLMError as exc:
+            self.stats.count_failure(exc.reason)
+            raise
+
+    def complete_json(self, messages, validate):
+        return self.complete(messages, validate).value
+
+
+def fact_check(preserved=True, missing=(), changed=(), added=(), reason="because"):
+    return json.dumps(
+        {
+            "facts_preserved": preserved,
+            "missing": list(missing),
+            "changed": list(changed),
+            "added": list(added),
+            "reason": reason,
+        }
+    )

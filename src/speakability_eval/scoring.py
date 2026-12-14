@@ -209,6 +209,13 @@ DEFAULT_WORST_TURNS = 5
 LOWER_PERCENTILES = (10, 25)
 DURATION_PERCENTILES = (75, 90)
 
+# Voice-prompt lines (`--addendum`, the report): two lines are near-duplicates when their word
+# sets have a Jaccard similarity of at least ADDENDUM_JACCARD, or one covers at least
+# ADDENDUM_OVERLAP of the shorter line while still sharing ADDENDUM_OVERLAP_JACCARD overall.
+ADDENDUM_JACCARD = 0.8
+ADDENDUM_OVERLAP = 0.9
+ADDENDUM_OVERLAP_JACCARD = 0.5
+
 DISCLAIMER = "Scores are diagnostic and not validated against human listeners."
 INTERRUPTION_NOTICE = (
     "Text simulation: it does not measure real barge-in, whether people interrupt, or "

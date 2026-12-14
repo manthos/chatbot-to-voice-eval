@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
 from . import __version__
+from .addendum import split_lines, voice_prompt_lines
 from .aggregate import describe, describe_seconds
 from .config import ConfigError, RunConfig
 from .llm import LLMClient, client_report
@@ -279,14 +279,10 @@ def run_messages(
         for t in worst[: config.worst_turns]
     ]
 
-    fixes = Counter(
-        line
+    addendum = voice_prompt_lines(
+        [line for m in t["metrics"].values() for line in split_lines(m["suggested_fix"])]
         for t in turns_out
-        for m in t["metrics"].values()
-        if m["suggested_fix"]
-        for line in m["suggested_fix"].split("\n")
     )
-    addendum = [{"line": line, "turns": n} for line, n in fixes.most_common()]
 
     return {
         "tool": "speakeval",

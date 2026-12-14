@@ -62,4 +62,5 @@ def test_cli_validate(capsys, tmp_path):
     bad.write_text("nope\n", encoding="utf-8")
     assert main(["validate", str(bad)]) == 1
     assert "line 1" in capsys.readouterr().err
-    assert main(["compare", str(SAMPLE), str(SAMPLE)]) == 3
+    # `compare` is built: a log against itself pairs every turn and finds nothing changed
+    assert main(["compare", str(SAMPLE), str(SAMPLE)]) == 0

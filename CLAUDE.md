@@ -3,9 +3,11 @@
 ## Purpose and positioning
 chatbot-to-voice-eval is an offline CLI that scores saved chatbot or text-agent answers for
 speakability before the agent becomes a voice agent: log in; scores, report and a suggested
-voice-prompt addendum out. Offline means no network by default: only `run --judge` talks to a
-model, a local one unless `--allow-remote` is given. It complements live voice-agent benchmarks such as EVA-Bench, and no
-endorsement by or affiliation with any benchmark or its authors is implied.
+voice-prompt addendum out. It also compares a log before and after a change to the agent, with a
+check that the facts survived. Offline means no network by default: only `run --judge` and
+`compare --judge` talk to a model, a local one unless `--allow-remote` is given. It complements
+live voice-agent benchmarks such as EVA-Bench, and no endorsement by or affiliation with any
+benchmark or its authors is implied.
 
 ## Rules
 - Never read or print `.env`. No real keys anywhere. No sudo.
@@ -33,7 +35,15 @@ uv run speakeval run FILE.jsonl --config run.toml --out reports/run.json
 uv run speakeval run FILE.jsonl --judge  # also use a model: conciseness_judge, speakability_judge
                                          # and undetermined cuts (local Ollama by default);
                                          # --allow-remote for other hosts
-uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
+uv run speakeval run FILE.jsonl --addendum addendum.txt
+                                         # also write the suggested voice-prompt lines
+uv run speakeval compare before.jsonl after.jsonl
+                                         # score both with one config, pair turns, report the change
+uv run speakeval compare before.jsonl after.jsonl --out reports/cmp.json --addendum addendum.txt
+uv run speakeval compare before.jsonl after.jsonl --judge
+                                         # judges for both logs and a model fact check per pair
+uv run speakeval export-replay before.jsonl --out questions.jsonl
+                                         # the user messages, ready for your own replay script
 ```
 
 ## File map
@@ -59,6 +69,14 @@ uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
 - `src/speakability_eval/config.py`: optional TOML config for `run`
 - `src/speakability_eval/aggregate.py`: median, lower percentiles, share flagged, seconds distribution
 - `src/speakability_eval/runner.py`: scores turns, builds the report and console summary
+- `src/speakability_eval/addendum.py`: voice-prompt lines: counted per turn, near-duplicates
+  merged, most frequent first, the `--addendum` file
+- `src/speakability_eval/compare.py`: `compare`: pairing, per-metric and turn deltas, spoken
+  seconds, newly flagged turns, the guard section, console text
+- `src/speakability_eval/guard.py`: correctness guard, rules (facts that disappeared, appeared or
+  changed); `spoken_forms.py` reads numbers, quantities, times and dates in written and spoken
+  forms for it; `guard_judge.py` is the model check of a pair (`compare --judge`)
+- `src/speakability_eval/replay.py`: `export-replay`
 - `src/speakability_eval/cli.py`: `speakeval` entry point
 - `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests
   (each rule metric has its own file, with false-positive traps and evidence-offset checks);
@@ -66,8 +84,13 @@ uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
   transport, `test_llm_diagnostics.py` failure reasons, reasoning tags and the truncation check,
   `test_judge.py` the wrong-takeaway judge with `fakes.FakeClient`,
   `test_conversation_judges.py` the two conversation judges with `fakes.ScriptedJudgeClient`
-  (and the real client over a scripted transport); `conftest.py` blocks sockets
-- `examples/sample.jsonl`: synthetic log
+  (and the real client over a scripted transport); `test_spoken_forms.py`, `test_guard.py`,
+  `test_guard_judge.py`, `test_addendum.py`, `test_replay.py` and `test_compare.py` cover the
+  compare feature (`fakes.CompareFake` serves the judges and the fact check); `conftest.py`
+  blocks sockets
+- `examples/sample.jsonl`: synthetic log; `examples/before.jsonl` and `examples/after.jsonl`: the
+  same conversations before and after a change (one fixed turn, one newly flagged, one planted
+  fact change, one equivalent rewrite) for `compare`
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
 - `THIRD_PARTY_NOTICES`, `LICENSE`
 
@@ -137,7 +160,7 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   p10; judge metrics also `unscored`),
   the turn-score distribution, the spoken-seconds distribution (median, p75, p90, max, total),
   the worst turns and the de-duplicated voice-prompt lines (`suggested_fix`, most frequent
-  first). Worst turns are flagged turns (with judges, when they ran) ranked by lowest metric
+  first; see "Voice-prompt lines"). Worst turns are flagged turns (with judges, when they ran) ranked by lowest metric
   score, then by number of metrics flagged, then by turn score.
 - Config (TOML, all optional): `[run]` `max_share_flagged`, `worst_turns`, `judges_decide_exit`
   (false); `[judge]` `max_turns` (default all), `seed` (`scoring.DEFAULT_JUDGE_SEED`); `[metrics]`
@@ -156,6 +179,8 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
 - Exit codes for `run`: 0 pass, 1 below threshold, 2 bad input (log, config, unreadable file,
   no assistant turns, or with `--judge` no turn scored at all because every metric was a judge
   and all were unscored). `validate` still exits 1 on an invalid log.
+- `run --addendum FILE` writes the voice-prompt lines (even when the run fails the gate); an
+  unwritable path is exit 2.
 - Every report (console and JSON) says: "Scores are diagnostic and not validated against
   human listeners."
 - `list` and `table` entries in `elements` are not scored by `rich_elements`; `structure`
@@ -220,9 +245,10 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   (`summary.interruption`).
 
 ## LLM client and wrong-takeaway judge (`run --judge`)
-- Off by default: without `--judge` no client is built and nothing leaves the machine.
-  `--judge` needs at least one of `interruption_robustness`, `conciseness_judge` and
-  `speakability_judge` enabled (exit 2 otherwise).
+- Off by default: without `--judge` no client is built and nothing leaves the machine (`compare`
+  without `--judge` is as offline as `run`). `--judge` needs at least one of
+  `interruption_robustness`, `conciseness_judge` and `speakability_judge` enabled (exit 2
+  otherwise); `compare --judge` has the same rule.
 - Client (`llm.py`): POST `{base_url}/chat/completions` with temperature 0 and
   `reasoning_effort` (default `none`). A host that is not loopback (`localhost`, `127.0.0.0/8`,
   `::1`) is "remote": it needs `--allow-remote`, and every message is redacted before sending
@@ -316,6 +342,107 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   agents; do not compare them across models, and compare runs only with the same model and
   `context_tokens`.
 
+## Voice-prompt lines and `--addendum`
+- Each metric result may carry `suggested_fix` (one or more lines). A line is counted once per
+  turn it appears in, so `turns` is a number of distinct turns, whichever metrics suggested it.
+- Near-duplicates are merged (`addendum.py`, constants `scoring.ADDENDUM_*`): lines are compared
+  as sets of lower-case words, and two lines merge when their Jaccard similarity is at least 0.8,
+  or when one covers at least 90% of the shorter line and they share at least 50% overall. The
+  merged entry keeps the wording of its most frequent member (the longer one on a tie), counts
+  the turns that had any member and lists the other wordings under `similar_lines`. Equal counts
+  keep the order the lines were first met. No two built-in lines are near-duplicates (a test
+  checks it), so merging matters for custom metrics and reworded lines.
+- `report["suggested_voice_prompt"]` is this list. `--addendum FILE` (on `run` and `compare`)
+  writes it as text, one `- line` per line, most frequent first, and replaces the file. For
+  `compare` the lines come from the after log (what is still suggested); the JSON says so in
+  `suggested_voice_prompt_source`.
+
+## `compare` (before and after a change)
+- `speakeval compare before.jsonl after.jsonl [--config] [--out] [--judge] [--allow-remote]
+  [--addendum]`. Exit 0 when the comparison ran, 2 on bad input (a log, the config, no turn
+  could be paired, a side with nothing to score, an unwritable output, a refused endpoint). It does not
+  pass or fail a run: the gate stays with `run`.
+- Both logs are scored by `run_messages` with one config. With `--judge` each log gets its own
+  client built from the same settings, and a third client does the fact check, so each part has
+  its own `llm.max_calls` cap (a compare can send up to three times the cap) and its own
+  endpoint-down state; the disk cache is shared, so a repeated compare is free.
+- Pairing (`compare.pair_turns`): by conversation id and turn position (`turn_id`, the position
+  among answered turns, as in `export-replay`). A pair needs equal user text (whitespace
+  collapsed, case kept). A turn present on one side only, or with different user text, is
+  listed (`pairing.unmatched_before`, `unmatched_after`, `mismatched_user_text`) and left out of
+  every figure. No paired turn at all is an error.
+- A metric counts for a pair only when both sides scored it. Rule and simulation metrics are
+  read at their rules-only score (`details.score_without_judge` for `interruption_robustness`),
+  judge metrics at their own score and only with `--judge`; a judge metric left unscored on one
+  side leaves the pair out of its row and a warning says how many.
+- Per metric (`per_metric`): paired turns, flagged before and after, shares, `delta` (after
+  minus before, so negative is better), and the paired counts `fixed`, `newly_flagged`,
+  `unchanged` (of which `unchanged_flagged`), plus `fixed_with_fact_change`. Overall
+  (`flagged_turns`): the same over pairs with at least one metric scored on both sides, a turn
+  being flagged when any such metric is under its threshold; `not_comparable` pairs (an empty
+  answer, say) are counted apart. With `--judge`, `flagged_turns_with_judges` adds the judge
+  metrics and the judged `interruption_robustness` score, as the run's "with judges" share does.
+- `spoken_seconds`: distributions (mean, median, p75, p90, max, total) before and after over
+  the pairs scored on both sides, their differences, and how many turns got shorter or longer.
+  `runs.before` and `runs.after` keep each log's own summary (all its turns, paired or not).
+- `newly_flagged_turns`: turns flagged after and not before, with the metrics that changed and
+  their scores, the before and after text excerpts and the guard status; a turn newly flagged
+  only by a judge is marked `only_with_judges`. `fixed_turns` and
+  `fixed_with_fact_change_turns` list the others.
+- Every report says: "Scores are diagnostic and not validated against human listeners." and the
+  compare notice: one run on each side shows no causal effect, and replaying the same user
+  messages against a changed agent only approximates multi-turn behaviour. A warning says when
+  few turns were paired (a share then moves in big steps).
+
+## Correctness guard (`compare`)
+- Reported in `correctness_guard`, next to the voice result and never mixed into it: it changes
+  no score, no flagged share and no delta. Its single effect is that a paired turn it marks
+  `suspected` is not counted as fixed: it goes to `fixed_with_fact_change` (overall and per
+  metric) instead of `fixed`. `undetermined` never blocks a fix.
+- Rules (`guard.py`, always on): numbers and quantities, clock times, dates, codes (long digit
+  groups such as phone numbers), negations and conditions that disappeared, appeared or changed
+  between the two texts. Written and spoken forms agree (`spoken_forms.py`): `14:30`, `2:30 pm`
+  and `two thirty p.m.`; `05/01/2026` (both readings are tried) and `January fifth, twenty
+  twenty-six`; `5 km` and `five kilometers`; `30 minutes` and `half an hour`; `$12.50` and
+  `twelve dollars fifty`; `1-800-555-0199` and the digits spoken one by one. Units convert
+  within one system (minutes and hours, metres and kilometres). A time with no am/pm matches
+  either half of the day; a date with no year matches any year. Markup, URLs, emails,
+  citation markers and list numbers are not facts. A bare `1`/`one`, ordinals, `24/7`, hedges
+  such as "about" and "at least" are not compared.
+- Each finding has a kind (`number`, `time`, `date`, `code`, `negation`, `condition`), a change
+  (`disappeared`, `appeared`, `changed`) and a status. `suspected`: the rules are fairly sure.
+  `undetermined`: they cannot tell; reported, never counted as a change or as safe: a unit
+  dropped on one side (`5 km` and `five`), the same amount in another system within 10%
+  (`5 km` and `3 miles`), a condition whose words remain but not as a condition ("if you are a
+  member" and "members get it free"), a negation that may be said otherwise (`avoid`, `keep`,
+  `only`, unless that very word was the one negated: "do not remove" and "remove" is suspected).
+  A negation or condition is matched to one in the other text by the content words after it
+  (stems, one shared word and a third of the shorter side); a bare "No," matches any negation in
+  the other answer's first two sentences.
+- Pair status: `suspected` if any finding is, else `undetermined` if any is, else `ok`;
+  `identical` when the texts are equal up to whitespace (nothing is compared or sent to a model).
+  Pairs without a common metric are still checked (an answer that vanished is the point).
+- With `--judge`: `guard_judge.FactCheckJudge` asks the model, for each pair whose text
+  differs, whether key facts are missing, changed or added (reply `facts_preserved`, `missing`,
+  `changed`, `added`, `reason`), through the same client, redaction, cache and call cap as the
+  other judges. A reply that says not preserved or lists any fact makes the pair `suspected`; a
+  failed or unparsable call leaves it unchecked (`model_unchecked`, counted by reason in
+  `judge.correctness_guard.failure_reasons`). The model only adds suspicion: it never clears a
+  finding of the rules. An identical (question, before, after) is sent once. The prompt is this
+  project's own wording, not a vendored one; its notice says the checks are not validated.
+- Report: `pairs` and counts by status, `suspected_by` (rules, model, both), `findings_by_kind`,
+  and `turns` (every suspected or undetermined pair, suspected first, with its findings, the
+  model's answer and both excerpts). The console prints the first ten.
+
+## `export-replay`
+- `speakeval export-replay LOG [--out FILE]` (standard output without `--out`): one JSON object
+  per conversation, `{"conversation_id", "user_messages"}`, with one entry per answered turn, in
+  order: the user message(s) just before each assistant turn, consecutive user messages joined
+  by a newline. That is exactly the user text `compare` pairs on. An empty string marks a turn
+  where the assistant spoke first. Trailing unanswered user messages, and conversations with no
+  assistant answer, are left out. Exit 2 for a bad log, a log with nothing to replay or an
+  unwritable file. The tool never calls an agent: replaying is the user's own script.
+
 ## Ollama context size
 Ollama cuts a prompt that exceeds `num_ctx` without returning an error (it only logs a warning
 on the server), and the conciseness prompt alone is roughly 2,500 to 3,000 tokens before any
@@ -373,6 +500,19 @@ prompts the server cuts.
 - Never safe by default: a heard yes/no with an unheard condition, negation or reversal later in
   the turn stays undetermined rather than safe, so the rules do not claim what they cannot know.
 
+- `compare` reads logs, not saved run reports: both sides must be scored with identical config
+  and judge settings, which only holds if this tool does the scoring.
+- The guard is kept apart from the voice result so a rewrite that "fixes" speakability by
+  dropping facts cannot look like a win; a fixed turn it suspects is counted separately instead.
+- The guard says `undetermined` rather than guess: a fact a rule cannot place is neither a change
+  nor safe, as with the undetermined cuts of `interruption_robustness`.
+- The fact-check model can only add suspicion, never clear a rule finding, for the same reason
+  the wrong-takeaway judge can only add flags: the offline result stays deterministic.
+- `compare --judge` builds a client per log (and one for the fact check) instead of sharing one,
+  so a call cap or an endpoint failure during the first log cannot starve the second.
+- Near-duplicate voice-prompt lines are merged by word overlap, not meaning: cheap, explainable
+  and conservative; two lines that say the same thing in different words both stay.
+
 ## Known limits
 - Scores are diagnostic and not validated against human listeners.
 - Rule metrics are regex heuristics, English only. Known gaps: a bare `a[1]` reads as a
@@ -408,6 +548,22 @@ prompts the server cuts.
   `docs/prompt-notes.md`.
 - The turn layout fed to the templates is this project's choice, not upstream's.
 
+- `compare` pairs by position and user text only. If the after agent answers with a different
+  number of messages per turn, or a later user message depended on an earlier answer, pairs can
+  drift or be unmatched; the report lists them but cannot repair them. One run per side cannot
+  tell a change of the agent from the model's own variation.
+- The guard is regex heuristics for English. It compares only numbers, times, dates, codes,
+  negations and conditions: a lost name, instruction or a flipped yes/no with no negation word
+  goes unseen without `--judge`. Number words are read in plain forms ("twenty-five", "two
+  thousand and six"), not "a couple" or "dozens"; `one` alone and ordinals are ignored; a
+  fraction is read only as digits (`1/2`); "pounds" is a weight, not money; a slash date without
+  a year is read as a fraction; a negation or condition is matched by shared words, so a flip
+  that keeps one negation elsewhere in the same context can pass; a rewording can be flagged.
+  Equivalence across systems (km and miles) is only recognised within 10%.
+- The model fact check is one small model's opinion, not validated against human reviewers or
+  other models, and it can invent or miss a change. Redaction before `--allow-remote` is as
+  heuristic here as for the other judges; the cache can hold fragments of both answers.
+
 ## Open questions
 - Which model should run the judges? (`qwen3:4b-instruct` on a local Ollama is the default,
   chosen for size and for not thinking, not compared with other models.) Calls are cached
@@ -416,4 +572,6 @@ prompts the server cuts.
 - How should per-turn scores aggregate to per-conversation scores? (per-run is the flagged share;
   there is no per-conversation score yet)
 - Is a human listening study feasible to calibrate the scores?
+- How should a compare over many runs per side (to see the model's own variation) be reported?
+- Should the guard learn names and imperative steps, or is the model check the right place?
 - What stop lag and which cut points match real voice stacks and listeners?

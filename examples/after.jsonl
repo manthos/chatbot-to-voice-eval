@@ -1,0 +1,12 @@
+{"conversation_id": "reset-1", "role": "user", "text": "How do I reset my router?"}
+{"conversation_id": "reset-1", "role": "assistant", "text": "Unplug the router, wait thirty seconds, then plug it back in."}
+{"conversation_id": "reset-1", "role": "user", "text": "And how long does it take?"}
+{"conversation_id": "reset-1", "role": "assistant", "text": "About two minutes. The light turns green when it is ready."}
+{"conversation_id": "appointment-1", "role": "user", "text": "When is my appointment?"}
+{"conversation_id": "appointment-1", "role": "assistant", "text": "Your appointment is on January fifth at two thirty p.m., in room B fourteen."}
+{"conversation_id": "pricing-1", "role": "user", "text": "What does the premium plan cost?"}
+{"conversation_id": "pricing-1", "role": "assistant", "text": "The premium plan costs **$12/month** if billed yearly. See https://example.com/pricing/premium-plan-details for more."}
+{"conversation_id": "hours-1", "role": "user", "text": "Is the store open on Sunday?"}
+{"conversation_id": "hours-1", "role": "assistant", "text": "Yes, we are open on Sunday, from nine in the morning to five in the afternoon."}
+{"conversation_id": "cancel-1", "role": "user", "text": "How do I cancel my order?"}
+{"conversation_id": "cancel-1", "role": "assistant", "text": "You can cancel in three steps:\n- Open the order page.\n- Choose Cancel order.\n- Confirm."}
