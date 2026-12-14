@@ -12,13 +12,20 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .spoken_duration import mask_markup, sentences
 
 FACT_TYPES = ("direct_answer", "action", "condition", "caveat", "negation", "follow_up")
-QUESTION_TYPES = ("yes_no", "number", "date", "name", "open", "none")
+# multiple: more than one question, at least one asking for a yes/no, number, date or name;
+# which part of the answer replies to which cannot be told, so no direct answer is located.
+QUESTION_TYPES = ("yes_no", "number", "date", "name", "open", "multiple", "none")
+# A condition's `restates_question` attribute: yes (every content word of it is in the user
+# text, so it repeats the user's own premise), partly (most are: the rules cannot be sure it is
+# the same condition), no.
+RESTATES = ("yes", "partly", "no")
 # direct_answer status: found; not_identified (the question asks for one, none matched);
 # not_expected (open question such as "how do I ...", or no user text).
 ANSWER_STATUSES = ("found", "not_identified", "not_expected")
@@ -157,6 +164,13 @@ _DATE = re.compile(
     rf"|(?:the\s+)?{_ORDINAL}\s+(?:of\s+)?{_MONTH}\b"
     rf"|{_WEEKDAY}\b"
     r"|today|tonight|tomorrow|yesterday"
+    # dates named by an event: "the next billing date", "your following bill", "the same day",
+    # "the start of the next billing cycle"
+    r"|(?:(?:the|your|their|its)\s+)?(?:next|following|same|previous|upcoming|first|last)\s+"
+    r"(?:(?:billing|business|working|calendar|payment|renewal)\s+)?"
+    r"(?:date|day|cycle|period|bill|invoice|statement|month|week|year)\b"
+    r"|(?:the\s+)?(?:start|end|beginning)\s+of\s+(?:(?:the|your|each|every)\s+)?"
+    r"(?:(?:next|following|current|billing)\s+)*(?:month|week|year|cycle|period|day)\b"
     r"|(?:this|next|last)\s+(?:morning|afternoon|evening|week|weekend|month|year|"
     rf"{_WEEKDAY})\b"
     rf"|(?:in|within)\s+(?:{_NUM_WORD}|\d+|a|an|one)\s+(?:{_TIME_UNITS})\b"
@@ -193,6 +207,8 @@ _MIRROR = re.compile(
 )
 _NAME_WORD = r"[A-Z][a-z]+(?:['\u2019-][A-Za-z]+)*"
 _NAME = re.compile(rf"\b{_NAME_WORD}(?:\s+(?:{_NAME_WORD}|of|de|van|von|the))*\b")
+# a one-word label opening a sentence or line, just before a position: "Note: ", "Tip: "
+_LABEL_BEFORE = re.compile(r"(?:^|[.!?]\s+|\n\s*)[A-Z][A-Za-z]*\s*:\s*$")
 _NAME_STOP = {"I", "I'm", "I'll", "I've", "I'd", "OK", "Okay", "Yes", "No", "Sure"}
 
 _CLAUSE_PUNCT = re.compile(r"[,;:](?=\s)|\s[–—-]\s|\s[–—]|[–—]\s")
@@ -305,9 +321,49 @@ def question_sentence(user_text: str) -> str:
     return (questions or parts or [""])[-1]
 
 
+# A second question joined to the first: "How much is it, and how fast is it?"
+_AND_QUESTION = re.compile(
+    r",?\s+and\s+(?=(?:what|when|where|who|which|why|how)\b|"
+    r"(?:is|are|can|could|do|does|did|will|would|should|has|have)\s+"
+    r"(?:i|it|there|that|this|they|we|you|he|she|the|my|your|our)\b)",
+    re.I,
+)
+# A courtesy question is not one the answer has to locate: "Can you help me?"
+_COURTESY_Q = re.compile(
+    r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?help(?:\s+me)?(?:\s+please)?|"
+    r"(?:are\s+you\s+there|anyone\s+there))\W*$",
+    re.I,
+)
+
+
+def question_parts(user_text: str) -> list[str]:
+    """Every question the user asks: each sentence ending in "?", split again where a second
+    question is joined with "and"; courtesy questions are left out. Without a question mark,
+    the last sentence."""
+    parts = [user_text[s:e].strip() for s, e in sentences(user_text)]
+    questions = [p for p in parts if p.endswith("?")]
+    if not questions:
+        return parts[-1:]
+    out = []
+    for q in questions:
+        for piece in _AND_QUESTION.split(q):
+            piece = piece.strip()
+            if piece and not _COURTESY_Q.match(_FILLER.sub("", piece).lstrip()):
+                out.append(piece)
+    return out or questions[-1:]
+
+
 def classify_question(user_text: str) -> tuple[str, str]:
-    """(question type, unit family for number questions)."""
-    q = question_sentence(user_text)
+    """(question type, unit family for number questions). Several questions of which at least
+    one expects a yes/no, number, date or name give `multiple`; several open ones `open`."""
+    parts = question_parts(user_text)
+    if len(parts) > 1:
+        kinds = {_classify_one(p)[0] for p in parts}
+        return ("multiple", "") if kinds - {"open", "none"} else ("open", "")
+    return _classify_one(parts[0] if parts else "")
+
+
+def _classify_one(q: str) -> tuple[str, str]:
     if not q:
         return "none", ""
     stripped = _FILLER.sub("", q).lstrip()
@@ -333,6 +389,73 @@ def classify_question(user_text: str) -> tuple[str, str]:
         else:
             family = "any"
     return qtype, family
+
+
+# --- a condition that repeats the user's own premise --------------------------------------
+
+# Cues a restated premise can carry. "only if" narrows the premise to the only case, so it is
+# at most "partly"; "unless", "except", "within N days" and the rest reverse or add a limit of
+# their own and are never a restatement.
+_RESTATING_CUES = {"if", "as long as", "provided", "provided that", "assuming"}
+_NARROWING_CUES = {"only if", "only when", "only after"}
+_FUNCTION_WORDS = set(
+    """a an the and or but so then than that this these those there here it its i me my mine we
+    us our you your yours he she his her him they them their is are was were be been being am do
+    does did done doing have has had having can could will would shall should may might must
+    to of in on at for with from by as into onto up out off over under about after before also
+    just very too still even again some any each every all both what which who whom whose when
+    where why how get gets got want wants""".split()
+)
+_NEGATION_WORDS = {"not", "never", "no", "none", "nothing", "neither", "nor", "without", "cannot"}
+_WORD_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
+
+
+def _stem(word: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)]
+    return word
+
+
+def _words(text: str) -> list[str]:
+    return _WORD_RE.findall(text.lower().replace("’", "'"))
+
+
+def _has_negation(words: Sequence[str]) -> bool:
+    return any(w in _NEGATION_WORDS or w.endswith("n't") for w in words)
+
+
+def restates_question(condition: str, user_text: str) -> str:
+    """Whether a condition repeats what the user already said (`RESTATES`).
+
+    "yes": led by a plain cue (if, as long as, provided, assuming), with at least one content
+    word, every content word (stemmed; pronouns and function words left out, numbers kept) in
+    the user text. "partly": at least half of its content words are there, or all are but the
+    cue narrows ("only if"). "no" otherwise, always for a cue that reverses or adds a limit
+    (unless, except, within N days), and when one side has a negation and the other not."""
+    cue = _CONDITION.match(condition)
+    if not cue or not user_text.strip():
+        return "no"
+    cue_text = " ".join(cue.group().lower().split())
+    if cue_text not in _RESTATING_CUES | _NARROWING_CUES:
+        return "no"
+    words = _words(condition[cue.end() :])
+    content = {_stem(w) for w in words if w not in _FUNCTION_WORDS and w not in _NEGATION_WORDS}
+    content.discard("")
+    if not content:
+        return "no"
+    user_words = _words(user_text)
+    if _has_negation(words) != _has_negation(user_words):
+        return "no"  # "if you don't pay by card" against "if I pay by card": the opposite case
+    shared = content & {_stem(w) for w in user_words}
+    if len(shared) * 2 < len(content):
+        return "no"
+    return "yes" if shared == content and cue_text in _RESTATING_CUES else "partly"
+
+
+def is_reversal_cue(text: str, pos: int) -> bool:
+    """Whether the cue of a negation fact at `pos` is a reversal word (but, however, ...)."""
+    return bool(_REVERSAL.match(text, pos))
 
 
 def clause_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
@@ -436,6 +559,11 @@ class RuleFactExtractor(FactExtractor):
                 and f["sentence"] in has_anchor
             ):
                 f["importance"] = "high"
+            if f["type"] == "condition":
+                f["attrs"] = {
+                    **f["attrs"],
+                    "restates_question": restates_question(f["text"], user_text),
+                }
             built.append(KeyFact(id=i, **f))
         return Extraction(qtype, status, tuple(built), sents, tuple(numbers), self.name)
 
@@ -639,8 +767,11 @@ class RuleFactExtractor(FactExtractor):
             words = [t.group() for t in tokens]
             if not words or (len(words) == 1 and words[0] in _NAME_STOP):
                 continue
-            if m.start() in starts and len(words) < 2:
-                continue  # a single capitalised word opening a sentence is not a name
+            opens = m.start() in starts or bool(_LABEL_BEFORE.search(text, 0, m.start()))
+            if opens and len(words) < 2:
+                # a single capitalised word opening a sentence, or following a label such as
+                # "Note:", is not a name
+                continue
             end = m.start() + tokens[-1].end()
             si = self._sentence_of(sents, m.start())
             return self._fact("direct_answer", "high", m.start(), end, si, text, "name")

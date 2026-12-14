@@ -199,3 +199,40 @@ def test_the_run_report_and_file_hold_the_covering_line_only(tmp_path):
     cfg = RunConfig(enabled=("markup",))
     report = run_messages(messages(*answers), cfg)
     assert [x["line"] for x in report["suggested_voice_prompt"]] == [MARKDOWN_LINE]
+
+
+# --- "lead with the answer" and "condition before the yes or no" become one line -----------
+
+
+def test_the_answer_first_and_condition_first_lines_are_combined_when_both_apply():
+    from speakability_eval.metrics.builtin.interruption_robustness import (
+        ANSWER_FIRST_LINE,
+        FIXES,
+    )
+
+    late, cond = FIXES["late_answer"], FIXES["yes_no_before_condition"]
+    out = addendum.voice_prompt_lines([[late, NO_URLS], [cond], [cond, late], [NO_URLS]])
+    assert out[0] == {"line": ANSWER_FIRST_LINE, "turns": 3, "combines": [late, cond]}
+    assert [x["line"] for x in out] == [ANSWER_FIRST_LINE, NO_URLS]
+    # the combined line keeps both instructions in one order: condition, then the yes or no,
+    # all within the first sentence
+    assert "first sentence" in ANSWER_FIRST_LINE and "condition just before" in ANSWER_FIRST_LINE
+
+
+def test_one_of_the_two_lines_alone_is_kept_as_it_is():
+    from speakability_eval.metrics.builtin.interruption_robustness import FIXES
+
+    for key in ("late_answer", "yes_no_before_condition"):
+        out = addendum.voice_prompt_lines([[FIXES[key]], [NO_URLS]])
+        assert [x["line"] for x in out] == [FIXES[key], NO_URLS]
+        assert all("combines" not in x for x in out)
+
+
+def test_a_combined_line_is_not_a_near_duplicate_of_another_built_in_line():
+    from speakability_eval.metrics.builtin.interruption_robustness import FIXES
+
+    combined = set(addendum.COMBINED.values())
+    replaced = {p for parts in addendum.COMBINED for p in parts}
+    for line in combined:
+        for other in set(FIXES.values()) - replaced:
+            assert not addendum.similar(addendum.line_words(line), addendum.line_words(other))

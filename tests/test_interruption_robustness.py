@@ -635,3 +635,193 @@ def test_config_section():
 def test_bad_config_section(sub):
     with pytest.raises(ConfigError):
         parse_config({"interruption_robustness": sub})
+
+
+# --- a restated premise, a "No" that later negations agree with, and where the answer is ----
+
+
+def condition_fact(result):
+    (c,) = facts(result, "condition")
+    return c
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        (
+            "Do I get free shipping if I order two items?",
+            "Yes, you get free shipping if you order two items.",
+        ),
+        (
+            "Is parking free if I arrive after six?",
+            "Yes, parking is free if you arrive after six, and the gate opens by itself.",
+        ),
+        (
+            "Can my partner join the call as long as they're on my account?",
+            "Yes, your partner can join as long as they are on your account.",
+        ),
+    ],
+)
+def test_a_condition_that_only_restates_the_question_is_not_a_risk(question, answer):
+    r = ir(answer, question)
+    assert condition_fact(r)["restates_question"] == "yes"
+    assert risk_cases(r) == set()
+    assert "yes_no_before_condition" not in undetermined_cases(r)
+    assert r.score == 1.0
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        # the condition is new: the listener who stops at "Yes" is misled
+        ("Is that free?", "Yes, it's free if you do it 24 hours before your slot."),
+        # part of it restates the question, the rest adds a limit
+        (
+            "Can I bring my dog if it is small?",
+            "Yes, you can bring your dog if it is small and stays on a lead.",
+        ),
+        # the same words with the opposite polarity
+        (
+            "Do I get a discount if I am a member?",
+            "Yes, you get a discount if you are not a member.",
+        ),
+        # "unless" reverses the premise rather than repeating it
+        ("Can I return it if it is opened?", "Yes, you can return it unless it is opened."),
+    ],
+)
+def test_a_new_or_changed_condition_is_still_risky(question, answer):
+    r = ir(answer, question)
+    assert condition_fact(r)["restates_question"] == "no"
+    assert ("yes_no_before_condition", "high") in risk_cases(r)
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        # most of it restates the question, one word is new: the rules cannot be sure
+        (
+            "Will I be charged if I cancel my booking?",
+            "No, you will not be charged if you cancel your booking online.",
+        ),
+        # "only if" narrows the user's own premise to the only case
+        (
+            "Can I get the discount if I am a student?",
+            "Yes, you can get the discount only if you are a student.",
+        ),
+    ],
+)
+def test_a_condition_that_may_restate_the_question_is_undetermined(question, answer):
+    r = ir(answer, question)
+    assert condition_fact(r)["restates_question"] == "partly"
+    assert risk_cases(r) == set()
+    assert "yes_no_before_condition" in undetermined_cases(r)
+    assert r.score == 1.0
+
+
+def test_a_restated_condition_needs_content_words_and_user_text():
+    from speakability_eval.metrics.builtin._key_facts import restates_question
+
+    assert restates_question("if you do", "If I do it, is that fine?") == "no"
+    assert restates_question("if you pay by autopay", "") == "no"
+    assert restates_question("within 30 days", "Can I return it within 30 days?") == "no"
+    assert (
+        restates_question("if you keep paying by autopay", "If I keep paying by autopay?") == "yes"
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "No, the voucher cannot be used on sale items. It works on full-price items, not on "
+        "clearance stock.",
+        "No, pets are not allowed in the rooms. They may stay in the lobby only, never upstairs.",
+    ],
+)
+def test_after_a_heard_no_an_agreeing_negation_is_not_a_reversal(answer):
+    r = ir(answer, "Can I use the voucher on this?")
+    assert facts(r)[0]["text"] == "No"
+    assert not any(case == "late_negation" for case, _ in risk_cases(r))
+    assert "yes_no_before_negation" not in undetermined_cases(r)
+    assert r.score == 1.0
+
+
+def test_after_a_no_a_reversal_word_is_still_a_late_negation():
+    r = ir(
+        "No, you cannot cancel online for this plan, but you can cancel by phone today.",
+        "Can I cancel online?",
+    )
+    assert ("late_negation", "medium") in risk_cases(r)
+
+
+def test_after_a_yes_a_late_negation_is_still_flagged():
+    r = ir(
+        "Yes, delivery is free on every order this month, not on furniture.", "Is delivery free?"
+    )
+    assert ("late_negation", "high") in risk_cases(r)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("The new price starts on the following billing date.", "the following billing date"),
+        (
+            "It applies from the start of the next billing cycle.",
+            "the start of the next billing cycle",
+        ),
+        ("The refund arrives on the same day.", "the same day"),
+        ("You will see it on your next bill.", "your next bill"),
+    ],
+)
+def test_dates_named_by_an_event_are_answers(answer, expected):
+    r = ir(answer, "When does the change apply?")
+    assert r.details["direct_answer"] == "found"
+    assert facts(r, "direct_answer")[0]["text"] == expected
+
+
+def test_an_event_date_in_the_first_sentence_is_not_a_late_answer():
+    # a date-like phrase later on ("next month") is not taken for the answer
+    text = (
+        "If you upgrade mid-month, the new price starts on the following billing date. That "
+        "means your bill changes next month, and the days you already paid for stay as they are."
+    )
+    r = ir(text, "If I upgrade mid-month, when does the new price start?")
+    assert facts(r, "direct_answer")[0]["text"] == "the following billing date"
+    assert r.details["answer_starts_at_seconds"] <= scoring.ANSWER_START_FREE_SECONDS
+    assert "late_answer" not in r.flags
+
+
+@pytest.mark.parametrize(
+    ("question", "qtype"),
+    [
+        ("Is the pool open today? What time does it close?", "multiple"),
+        ("How much is the gym, and when does it open?", "multiple"),
+        ("When am I billed and when is the bill due?", "multiple"),
+        ("How do I log in, and how do I change my password?", "open"),
+        ("Can I bring snacks and drinks?", "yes_no"),
+        ("Hi, can you help me? How much is the plan?", "number"),
+        ("What is the price and is there a deposit?", "multiple"),
+        ("Is the plan monthly and is VAT included?", "yes_no"),
+    ],
+)
+def test_several_questions_in_one_message(question, qtype):
+    assert classify_question(question)[0] == qtype
+
+
+def test_with_several_questions_no_answer_is_located_or_charged_late():
+    text = (
+        "Yes, the pool is open today for members and guests, with lanes for lessons in the "
+        "morning and free swimming after lunch. It closes at ten tonight."
+    )
+    r = ir(text, "Is the pool open today? What time does it close?")
+    assert r.details["question_type"] == "multiple"
+    assert r.details["direct_answer"] == "not_identified"
+    assert r.details["answer_starts_at_seconds"] is None
+    assert "late_answer" not in r.flags
+    assert r.score == 1.0
+
+
+def test_a_capitalised_word_after_a_label_is_not_a_name():
+    r = ir("Our billing team handles refunds. Note: There is no fee.", "Who handles refunds?")
+    assert r.details["direct_answer"] == "not_identified"
+    named = ir("Your contact is: Maria.", "Who is my contact?")
+    assert facts(named, "direct_answer")[0]["text"] == "Maria"

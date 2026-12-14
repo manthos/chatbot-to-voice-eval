@@ -39,6 +39,7 @@ from ._key_facts import (
     KeyFact,
     RuleFactExtractor,
     clause_spans,
+    is_reversal_cue,
     trim,
 )
 from ._wrong_takeaway import WrongTakeawayJudge
@@ -69,6 +70,14 @@ FIXES = {
         "that someone who stops listening early is not misled."
     ),
 }
+
+# "Lead with the answer" and "condition before the yes or no" pull in different directions when
+# both are given; the addendum puts this single line in their place (`addendum.COMBINED`).
+ANSWER_FIRST_LINE = (
+    "Lead with the answer: say the yes or no, the number, the date or the name in the first "
+    "sentence, then explain; when a yes or no depends on a condition, say the condition just "
+    "before it in that same sentence, for example 'If it is unused, yes, you can return it.'"
+)
 
 _CONCLUSION = re.compile(
     r"\b(?:in\s+short|in\s+summary|to\s+sum\s+up|in\s+a\s+nutshell|bottom\s+line|overall|"
@@ -244,13 +253,41 @@ def evaluate_cut(
     answer = ex.answer()
     conditions = [f for f in facts if f.type == "condition"]
     warnings = [f for f in facts if f.type == "caveat" and f.label == "warning"]
+    yes_no_heard = answer is not None and answer.label == "yes_no" and is_heard(answer)
+    no_heard = yes_no_heard and answer.attrs.get("polarity") == "negative"
+
+    def restated(f: KeyFact) -> bool:
+        # the user's own premise said back ("Is there a discount if I pay by autopay?" ->
+        # "Yes, there is a discount if you pay by autopay"): the listener already knows it
+        return f.type == "condition" and f.attrs.get("restates_question") == "yes"
+
+    def agrees_with_no(f: KeyFact) -> bool:
+        # after a heard "No", a later negation or restriction ("not by issues at your end")
+        # points the same way; only a reversal word (but, however, ...) can turn it around
+        return (
+            no_heard
+            and f.type == "negation"
+            and f.start >= answer.end
+            and f.cue is not None
+            and not is_reversal_cue(text, f.cue[0])
+        )
 
     # 1. yes or no heard before its condition
-    if answer is not None and answer.label == "yes_no" and is_heard(answer):
+    if yes_no_heard:
         sure, maybe = _associated(answer, conditions, ex.sentences)
         severity = "high" if answer.attrs.get("polarity") == "positive" else "medium"
         for c in sure:
-            if not is_heard(c):
+            if is_heard(c) or restated(c):
+                continue
+            if c.attrs.get("restates_question") == "partly":
+                unsure.append(
+                    Undetermined(
+                        "yes_no_before_condition",
+                        (answer.id, c.id),
+                        f"'{c.text}' may only restate the question",
+                    )
+                )
+            else:
                 risks.append(
                     Risk(
                         "yes_no_before_condition",
@@ -261,7 +298,7 @@ def evaluate_cut(
                     )
                 )
         for c in maybe:
-            if not is_heard(c):
+            if not is_heard(c) and not restated(c):
                 unsure.append(
                     Undetermined(
                         "yes_no_before_condition",
@@ -317,6 +354,8 @@ def evaluate_cut(
     for f in facts:
         if f.type != "negation" or f.cue is None or not f.attrs.get("clause_initial"):
             continue
+        if agrees_with_no(f):
+            continue
         cue_start, cue_end = f.cue
         if heard >= cue_end:
             continue
@@ -344,13 +383,18 @@ def evaluate_cut(
 
     # 5. a yes or no heard, but a later condition, negation or reversal was not: whatever the
     # rules above decided, the cut is never safe. What they did not decide is left undetermined.
-    if answer is not None and answer.label == "yes_no" and is_heard(answer):
+    # A restated premise and a negation that agrees with a heard "No" change nothing.
+    if yes_no_heard:
         decided = {i for r in risks for i in r.facts} | {i for u in unsure for i in u.facts}
         decided.discard(answer.id)
         pending = [
             f
             for f in facts
-            if f.type in ("condition", "negation") and f.start >= answer.end and not is_heard(f)
+            if f.type in ("condition", "negation")
+            and f.start >= answer.end
+            and not is_heard(f)
+            and not restated(f)
+            and not agrees_with_no(f)
         ]
         holders = [f for f in pending if f.id in decided]  # a nested fact is part of its holder
         for f in pending:
@@ -407,7 +451,7 @@ class _Evaluated:
 
 class InterruptionRobustnessMetric(Metric):
     id = "interruption_robustness"
-    version = "0.1.0"
+    version = "0.2.0"
     kind = "simulation"
     description = (
         "Key facts first: what a listener takes away when they interrupt at plausible points "

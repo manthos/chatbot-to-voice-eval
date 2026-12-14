@@ -251,7 +251,15 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   opening yes/no word, or the question mirrored: "you can", "it's"), number (with qualifier
   and unit; for how long/far/much the unit family must match), date, name (title-case
   words). Open questions give `not_expected`; no match gives `not_identified`, never a guess.
-  The run summary reports the share of each.
+  The run summary reports the share of each. Dates named by an event count as date answers
+  ("the next billing date", "the same day", "your next bill", "the start of the next billing
+  cycle"), so a later date-like phrase is not taken for the answer. Several questions in one
+  message (two sentences ending in "?", or a question joined to another by "and" plus a
+  question word or an auxiliary and pronoun: "How much is it, and when does it open?") give
+  question type `multiple` when at least one expects a yes/no, number, date or name (several
+  open ones give `open`): the answer is `not_identified` and no late answer is charged.
+  Courtesy questions ("Can you help me?") are not counted. A single capitalised word after a
+  one-word label ("Note: There ...") is not a name.
 - Cuts: `sentence`, `clause`, `list_item`, `first_number`, `conclusion`, `seconds` (2, 4, 6,
   10), optional `word_boundaries` (off). Cuts snap to token ends; timing reuses
   `spoken_duration.spoken_units` (same words-per-minute estimate). Heard text is the prefix to
@@ -269,6 +277,19 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   (`yes_no_before_condition` for a condition too far away to tie to the answer,
   `yes_no_before_negation` for a negation or reversal no rule could place). A fact nested in
   one already reported is not listed again.
+- A condition that restates the user's own premise is not a risk ("Is there a discount if I pay
+  by autopay?" and "Yes, there is a discount if you pay by autopay"). Each condition carries
+  `restates_question` (`_key_facts.restates_question`): `yes` when its cue is plain (if, as
+  long as, provided, assuming), it has a content word, every content word (stemmed; pronouns
+  and function words left out, numbers kept) is in the user text and neither side alone has a
+  negation; `partly` when at least half are, or all are under "only if"; `no` otherwise and
+  always for unless, except, within N days and the like, or a negation on one side only. `yes`
+  is neither risky nor undetermined; `partly` makes the cut undetermined; `no` is charged as
+  before ("Is that free?" and "Yes, ... if you do it 24 hours before" stays risky).
+- After a heard "No", a later negation or restriction ("not by issues at your end") agrees with
+  it: it is not a `late_negation` and does not keep the cut undetermined. A reversal word
+  (but, however, unfortunately, ...) after a "No" is still checked, and after a "Yes" nothing
+  changed.
 - Score: each distinct risk charged once at its worst severity (0.3, 0.15, 0.05), plus a
   late-answer charge when the direct answer starts after 3 seconds (leading conditions in the
   same sentence do not count). Details: facts, every cut (coverage, delivered, lost, status),
@@ -394,6 +415,12 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   (an email address and a link, units and amounts) when tried on all built-in lines. The
   speakability judge's other line, about a term given with its translation, is not covered by
   any rule metric and stays. A custom metric's lines are never dropped this way.
+- Lines that read as opposite orders when given together are replaced, when all are present,
+  by one declared line (`addendum.COMBINED`, applied before merging): `interruption_robustness`'s
+  "Lead with the answer" and "State the condition before the yes or no" become
+  `ANSWER_FIRST_LINE` (answer in the first sentence; a condition just before the yes or no in
+  that sentence). It counts the turns that had either line and lists both under `combines`.
+  Either line alone is kept as it is.
 - `report["suggested_voice_prompt"]` is this list. `--addendum FILE` (on `run` and `compare`)
   writes it as text, one `- line` per line, most frequent first, and replaces the file. For
   `compare` the lines come from the after log (what is still suggested); the JSON says so in
@@ -662,6 +689,10 @@ prompts the server cuts.
   local model loads on the first call and may read a long prompt slowly.
 - Near-duplicate voice-prompt lines are merged by word overlap, not meaning: cheap, explainable
   and conservative; two lines that say the same thing in different words both stay.
+- A restated condition is recognised by word overlap with the user text and only for plain
+  cues; when the overlap is incomplete the cut is undetermined, not safe, as elsewhere in the
+  simulation. With several questions the direct answer is not located at all rather than
+  matched to one of them.
 
 ## Known limits
 - Scores are diagnostic and not validated against human listeners.
@@ -687,6 +718,14 @@ prompts the server cuts.
   reversals, and with the rules alone many of those cuts stay undetermined; a warning or
   reversal is taken to run to the end of its sentence; the stop lag and cut points are
   assumptions, not measured listener behaviour.
+- The restated-condition rule, the agreeing-negation rule after "No", the event dates, the
+  several-questions rule and the label rule for names were tuned on the false alarms of one
+  run over the demo's dev answers (`examples/support/dev.jsonl` replayed); the held-out
+  answers were not looked at. Tests use other wordings, but the rules may still fit that set
+  better than others. Word overlap misses a premise restated with other words (`partly` or
+  `no`) and irregular forms ("paid" and "pay"); "don't" makes a clause a warning, not a
+  condition; several questions joined without "and" or a question mark count as one; an
+  agreeing negation after "No" is assumed from its position, not its meaning.
 - Spoken-word counts and seconds are an estimate: no pronunciation, pauses, abbreviations
   read as words, or language other than English. Sentence splitting is a regex and knows only
   a few abbreviations.

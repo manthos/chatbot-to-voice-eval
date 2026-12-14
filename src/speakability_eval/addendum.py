@@ -13,6 +13,11 @@ covers which is declared (`COVERED_BY`), not guessed: dropping lines because the
 also removed parallel lines about different things ("email address" and "link"), so the rule
 stays with pairs a person has checked. The dropped lines are listed under `covers` on the entry
 that covers them.
+
+Lines that would read as opposite orders when given together are replaced, when all are
+present, by one declared line that says both consistently (`COMBINED`): "lead with the answer"
+and "state the condition before the yes or no" become one line that puts the condition just
+before the yes or no in the first sentence. The replaced lines are listed under `combines`.
 """
 
 from __future__ import annotations
@@ -24,12 +29,21 @@ from typing import Any
 
 from . import scoring
 from .metrics.builtin._conversation_judge import GENERAL_FORMAT_LINE
+from .metrics.builtin.interruption_robustness import ANSWER_FIRST_LINE
+from .metrics.builtin.interruption_robustness import FIXES as IR_FIXES
 from .metrics.builtin.markup import MARKDOWN_LINE
 
 # A general line, and the specific lines of which any one makes it unnecessary. The general
 # speakability line repeats the markdown line of the markup metric, and the rule metrics already
 # suggest the symbol, JSON and emoji lines for the same turns.
 COVERED_BY: dict[str, tuple[str, ...]] = {GENERAL_FORMAT_LINE: (MARKDOWN_LINE,)}
+
+# Lines that, when all are present, are replaced by one line saying both consistently. "Lead
+# with the answer" alone and "state the condition before the yes or no" alone read as opposite
+# orders; the combined line says where the condition goes within the first sentence.
+COMBINED: dict[tuple[str, ...], str] = {
+    (IR_FIXES["late_answer"], IR_FIXES["yes_no_before_condition"]): ANSWER_FIRST_LINE
+}
 
 _WORD = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
 
@@ -66,6 +80,28 @@ def drop_covered(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [e for e in entries if e["line"] not in drop]
 
 
+def combine_lines(
+    turns_of: dict[str, set[int]],
+) -> tuple[dict[str, set[int]], dict[str, list[str]]]:
+    """Replace each group of `COMBINED` whose lines are all present by its combined line.
+
+    The combined line counts the turns that had any of its parts and takes the place of the
+    first part met, so the order of first appearance is kept. Returns the new mapping and, for
+    each combined line, the parts it replaced."""
+    replace: dict[str, str] = {}
+    combined_from: dict[str, list[str]] = {}
+    for parts, line in COMBINED.items():
+        if all(p in turns_of for p in parts):
+            combined_from[line] = list(parts)
+            replace.update(dict.fromkeys(parts, line))
+    if not replace:
+        return turns_of, {}
+    out: dict[str, set[int]] = {}
+    for line, turns in turns_of.items():
+        out.setdefault(replace.get(line, line), set()).update(turns)
+    return out, combined_from
+
+
 def split_lines(suggested_fix: str | None) -> list[str]:
     """The lines of one metric's `suggested_fix` (one per line), without blanks."""
     return [x.strip() for x in (suggested_fix or "").split("\n") if x.strip()]
@@ -75,11 +111,13 @@ def voice_prompt_lines(per_turn: Iterable[Iterable[str]]) -> list[dict[str, Any]
     """Merge the lines of every turn into `{"line", "turns"}` entries, most frequent first.
 
     An entry that absorbed near-duplicates also has `"similar_lines"` (the wordings that were
-    merged into it), and one that makes a more general line unnecessary has `"covers"`."""
+    merged into it), one that makes a more general line unnecessary has `"covers"`, and a
+    combined line has `"combines"` (the lines it replaced)."""
     turns_of: dict[str, set[int]] = {}
     for i, lines in enumerate(per_turn):
         for line in lines:
             turns_of.setdefault(line, set()).add(i)
+    turns_of, combined_from = combine_lines(turns_of)
     # Strongest line first (ties keep the order they were first seen in); each line joins the
     # first cluster whose leading line it resembles.
     order = sorted(turns_of, key=lambda x: -len(turns_of[x]))
@@ -101,6 +139,9 @@ def voice_prompt_lines(per_turn: Iterable[Iterable[str]]) -> list[dict[str, Any]
         others = [m for m in members if m != rep]
         if others:
             entry["similar_lines"] = others
+        combines = [p for m in members for p in combined_from.get(m, ())]
+        if combines:
+            entry["combines"] = combines
         entries.append(entry)
     entries.sort(key=lambda e: -e["turns"])  # stable
     return drop_covered(entries)
