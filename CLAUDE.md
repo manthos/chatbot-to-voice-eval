@@ -34,15 +34,16 @@ uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
 - `src/speakability_eval/metrics/base.py`: Metric, Turn, Context, MetricResult, Span
 - `src/speakability_eval/metrics/registry.py`: registry, directory and entry-point loading
 - `src/speakability_eval/metrics/builtin/`: built-in rule metrics (`markup`, `urls_and_codes`,
-  `structure`, `visual_references`, `rich_elements`); `_common.py` holds the shared
-  finding collector and `RuleMetric` base
+  `structure`, `visual_references`, `rich_elements`, `numbers_dates_units`, `spoken_duration`);
+  `_common.py` holds the shared finding collector and `RuleMetric` base
 - `src/speakability_eval/scoring.py`: every scoring constant and run default, in one place
 - `src/speakability_eval/turns.py`: merges assistant messages into turns, attaches user context
 - `src/speakability_eval/config.py`: optional TOML config for `run`
-- `src/speakability_eval/aggregate.py`: median, lower percentiles, share below threshold
+- `src/speakability_eval/aggregate.py`: median, lower percentiles, share flagged, seconds distribution
 - `src/speakability_eval/runner.py`: scores turns, builds the report and console summary
 - `src/speakability_eval/cli.py`: `speakeval` entry point
-- `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests;
+- `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests
+  (each rule metric has its own file, with false-positive traps and evidence-offset checks);
   the dummy metric lives only here
 - `examples/sample.jsonl`: synthetic log
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
@@ -61,7 +62,9 @@ One JSON object per line; blank lines are skipped. Unknown fields are rejected.
 Subclass `Metric` with class attributes `id`, `version`, `kind` (`rule`, `judge`, `simulation`)
 and `description`; implement `applies_to(turn, context)` (default True) and
 `score(turn, context)` returning `MetricResult(score 0-1 with 1 best, flags, evidence spans,
-suggested_fix)`. `MetricRegistry` loads built-ins, a user directory of `.py` files, and entry
+suggested_fix, details)`; `details` is an optional JSON-serialisable dict that goes into the
+report (`spoken_duration` puts words and seconds there). `Context.config` carries the run's
+metric settings (`words_per_minute`, `max_turn_seconds`, `max_sentence_words`). `MetricRegistry` loads built-ins, a user directory of `.py` files, and entry
 points in group `speakability_eval.metrics`. Duplicate ids and bad kinds raise `RegistryError`.
 
 Built-in metrics, status:
@@ -70,8 +73,8 @@ Built-in metrics, status:
 - structure: built (rule)
 - rich_elements: built (rule)
 - visual_references: built (rule)
-- numbers_dates_units: not built
-- spoken_duration: not built
+- numbers_dates_units: built (rule)
+- spoken_duration: built (rule)
 - conciseness_judge: not built
 - speakability_judge: not built
 - interruption_robustness: not built
@@ -90,23 +93,45 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
 - Codes, URLs and emails the user asked for (request wording in the preceding user text) or
   that the answer says to note down are charged at 30% and flagged `*_requested` or
   `*_note_down`.
-- Turn score: weighted mean of applicable metric scores (default weight 1). A turn is
-  below threshold if its score is under `turn_threshold` (0.7) or any metric is under its
-  threshold (default 0.75, i.e. one URL, list, table or code fence). The second rule stops a
-  single severe defect hiding in the mean.
-- Aggregation: median, p25, p10, min, mean and share below threshold, overall and per metric.
-  The run passes when the median is at least `turn_threshold` and the share of turns below
-  threshold is at most `max_share_below` (0.25). The worst turns and the de-duplicated
-  voice-prompt lines (`suggested_fix`, most frequent first) are listed.
-- Config (TOML, all optional): `[run]` `turn_threshold`, `max_share_below`, `worst_turns`;
-  `[metrics]` `enabled`; `[weights]` and `[thresholds]` keyed by metric id. Unknown keys and
-  ids are errors. Only rule metrics run; judge ids are refused.
+- Flagged turn: any applicable metric scores under its threshold (default 0.75, i.e. one URL,
+  list, table, code fence or date). This is the headline. The turn score (weighted mean of
+  metric scores, default weight 1) is secondary detail only and never flags or passes a turn.
+- Pass or fail depends only on the flagged share: the run passes when it is at most
+  `max_share_flagged` (0.25). There is no median condition and no turn-level threshold.
+- Report: flagged turns and share, per-metric flagged count and share (plus median, p25, p10),
+  the turn-score distribution, the spoken-seconds distribution (median, p75, p90, max, total),
+  the worst turns and the de-duplicated voice-prompt lines (`suggested_fix`, most frequent
+  first). Worst turns are flagged turns ranked by lowest metric score, then by number of
+  metrics flagged, then by turn score.
+- Config (TOML, all optional): `[run]` `max_share_flagged`, `worst_turns`; `[metrics]`
+  `enabled`; `[weights]` and `[thresholds]` keyed by metric id; `[spoken_duration]`
+  `words_per_minute` (150), `max_turn_seconds` (20, free allowance), `max_sentence_words`
+  (30). Unknown keys and ids are errors, so the old `turn_threshold` and `max_share_below`
+  keys are rejected. Only rule metrics run; judge ids are refused.
 - Exit codes for `run`: 0 pass, 1 below threshold, 2 bad input (log, config, unreadable file,
   no assistant turns). `validate` still exits 1 on an invalid log.
 - Every report (console and JSON) says: "Scores are diagnostic and not validated against
   human listeners."
 - `list` and `table` entries in `elements` are not scored by `rich_elements`; `structure`
   reads the text instead.
+
+## numbers_dates_units and spoken_duration
+- `numbers_dates_units` flags ISO dates, slash and dotted dates (`05/01/2026`, `5/1/26`,
+  `05.01.2026`), dash ranges (`10-15`, `14:00-15:00`), 24-hour times (hour 13+, leading zero,
+  seconds, `0800 hours`), unit abbreviations (`5km`, `3 kg`, `20°C`, `5'11"`), unformatted
+  numbers of six or more digits, dotted versions (`2.4.1`, `v3.2`) and currency shorthand
+  (`$5k`, `$1.2M`). Not flagged: small numbers, decimals, percentages, `$12.50`, `9:30`,
+  `3:1`, `24/7`, `1990s`, `Python 3.12`, local phone numbers, `5-year-old`.
+- It skips anything `urls_and_codes` flags (it runs that metric and reads its spans) and
+  anything in code fences or inline code (`markup`'s), so a defect is charged once.
+- One time, unit, version, range, long number or currency oddity alone scores at or above the
+  0.75 threshold and is tolerated; a date, or any two oddities, flag the turn.
+- `spoken_duration` estimates seconds as spoken words over `words_per_minute`. Markup is
+  stripped before counting; digits count as the words they would be read as (`2026` is four,
+  `%` one), which is an approximation. Seconds are in the metric result's `details`.
+- It charges 0.02 per second beyond `max_turn_seconds` (capped at 0.6; evidence runs from the
+  sentence where the allowance runs out to the end) and 0.15 per sentence over
+  `max_sentence_words` spoken words (0.3 when 20 words over).
 
 ## Vendored code and licence
 - Source: https://github.com/ServiceNow/eva at commit d91b9821ef92a782673aa76c6cbe152003a20c81
@@ -132,9 +157,16 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
   or more items of three words or fewer; visual wording is a fixed phrase list.
 - Penalties do not scale with answer length, so one emoji costs the same in 10 words as in
   200.
-- The turn mean is diluted by metrics that did not fire; the per-metric threshold rule exists
-  to compensate and is itself a judgement call.
-- The numbers metrics and the judge and simulation metrics are not built; `run` uses rules only.
+- The turn mean is diluted by metrics that did not fire, which is why it no longer decides
+  anything; the per-metric threshold (0.75 default) is a judgement call.
+- The judge and simulation metrics are not built; `run` uses rules only.
+- Spoken-word counts and seconds are an estimate: no pronunciation, pauses, abbreviations
+  read as words, or language other than English. Sentence splitting is a regex and knows only
+  a few abbreviations.
+- `numbers_dates_units` is regex heuristics: any `digits-digits` is read as a range (so a score
+  such as `3-2` is flagged), `05/01/2026` is flagged however it is meant, single-letter units
+  are only recognised when glued to the number (`5m`, not `5 m`), and ambiguous words such as
+  `5 in` are ignored.
 - The vendored prompts assume voice framing, tool entries and interruption tags; see
   `docs/prompt-notes.md`.
 - The turn layout fed to the templates is this project's choice, not upstream's.
@@ -142,6 +174,6 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
 ## Open questions
 - Which model should run the judge metrics, and how are judge calls cached offline?
 - How should `elements` map to rule metrics (tables, links, images)?
-- How should per-turn scores aggregate to per-conversation scores? (per-run is median, lower
-  percentiles and share below threshold; there is no per-conversation score yet)
+- How should per-turn scores aggregate to per-conversation scores? (per-run is the flagged share;
+  there is no per-conversation score yet)
 - Is a human listening study feasible to calibrate the scores?

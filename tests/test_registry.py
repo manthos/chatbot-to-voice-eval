@@ -64,7 +64,9 @@ def test_builtins_are_the_rule_metrics():
     reg = default_registry()
     assert reg.ids() == [
         "markup",
+        "numbers_dates_units",
         "rich_elements",
+        "spoken_duration",
         "structure",
         "urls_and_codes",
         "visual_references",

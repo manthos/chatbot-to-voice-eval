@@ -50,6 +50,25 @@ PAIRS = [
         "bad": "Your order is here: ![order](http://x/o.png) [Track it](http://x/t) [Yes] [No]",
         "elements": [{"type": "card", "title": "Order 1"}, {"type": "button", "label": "Track"}],
     },
+    {
+        "name": "numbers_dates_units",
+        "own": "numbers_dates_units",
+        "question": "When is my appointment and how far is the clinic?",
+        "good": "Your appointment is on January fifth at half past two in the afternoon. The "
+        "clinic is about five kilometres away.",
+        "bad": "Your appointment is on 2026-01-05 or 05/01/2026 at 14:30. The clinic is 5km away, "
+        "open 9-17, ticket 1234567, v2.4.1, fee $5k.",
+    },
+    {
+        "name": "spoken_duration",
+        "own": "spoken_duration",
+        "question": "What does the premium plan include?",
+        "good": "The premium plan adds priority support and a larger storage allowance. Would "
+        "you like the details?",
+        "bad": "The premium plan includes "
+        + ", ".join(f"feature number {i}" for i in range(40))
+        + ".",
+    },
 ]
 
 

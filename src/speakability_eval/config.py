@@ -1,9 +1,13 @@
 """Optional TOML configuration for `speakeval run`.
 
 [run]
-turn_threshold = 0.7      # a turn scoring below this is below threshold
-max_share_below = 0.25    # the run fails when more turns than this are below
+max_share_flagged = 0.25  # the run fails when more turns than this are flagged
 worst_turns = 5
+
+[spoken_duration]
+words_per_minute = 150    # speaking rate used to estimate seconds
+max_turn_seconds = 20     # turns up to this long are not charged
+max_sentence_words = 30   # longer spoken sentences are flagged
 
 [metrics]
 enabled = ["markup", "structure"]   # default: every rule metric
@@ -11,7 +15,7 @@ enabled = ["markup", "structure"]   # default: every rule metric
 [weights]                 # per-metric weight in the turn score, default 1.0
 markup = 2.0
 
-[thresholds]              # a turn with this metric below it is below threshold
+[thresholds]              # a turn with this metric below it is flagged
 urls_and_codes = 0.4      # default 0.75
 """
 
@@ -31,7 +35,8 @@ class ConfigError(ValueError):
 
 
 _SECTIONS = {
-    "run": {"turn_threshold", "max_share_below", "worst_turns"},
+    "run": {"max_share_flagged", "worst_turns"},
+    "spoken_duration": {"words_per_minute", "max_turn_seconds", "max_sentence_words"},
     "metrics": {"enabled"},
     "weights": None,
     "thresholds": None,
@@ -43,9 +48,11 @@ class RunConfig:
     enabled: tuple[str, ...] | None = None  # None: every registered rule metric
     weights: dict[str, float] = field(default_factory=dict)
     thresholds: dict[str, float] = field(default_factory=dict)
-    turn_threshold: float = scoring.DEFAULT_TURN_THRESHOLD
-    max_share_below: float = scoring.DEFAULT_MAX_SHARE_BELOW
+    max_share_flagged: float = scoring.DEFAULT_MAX_SHARE_FLAGGED
     worst_turns: int = scoring.DEFAULT_WORST_TURNS
+    words_per_minute: float = scoring.DEFAULT_WORDS_PER_MINUTE
+    max_turn_seconds: float = scoring.DEFAULT_MAX_TURN_SECONDS
+    max_sentence_words: int = scoring.DEFAULT_MAX_SENTENCE_WORDS
 
     def weight(self, metric_id: str) -> float:
         return self.weights.get(metric_id, scoring.DEFAULT_WEIGHT)
@@ -53,12 +60,24 @@ class RunConfig:
     def threshold(self, metric_id: str) -> float:
         return self.thresholds.get(metric_id, scoring.DEFAULT_METRIC_THRESHOLD)
 
+    def metric_settings(self) -> dict[str, Any]:
+        """Settings handed to every metric as `Context.config`."""
+        return {
+            "words_per_minute": self.words_per_minute,
+            "max_turn_seconds": self.max_turn_seconds,
+            "max_sentence_words": self.max_sentence_words,
+        }
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "run": {
-                "turn_threshold": self.turn_threshold,
-                "max_share_below": self.max_share_below,
+                "max_share_flagged": self.max_share_flagged,
                 "worst_turns": self.worst_turns,
+            },
+            "spoken_duration": {
+                "words_per_minute": self.words_per_minute,
+                "max_turn_seconds": self.max_turn_seconds,
+                "max_sentence_words": self.max_sentence_words,
             },
             "metrics": {"enabled": list(self.enabled) if self.enabled is not None else "all"},
             "weights": dict(self.weights),
@@ -75,6 +94,13 @@ def _number(value: Any, where: str, lo: float, hi: float | None = None) -> float
     return float(value)
 
 
+def _whole(value: Any, where: str, lo: int) -> int:
+    n = _number(value, where, lo)
+    if n != int(n):
+        raise ConfigError(f"{where}: must be a whole number")
+    return int(n)
+
+
 def parse_config(data: dict[str, Any]) -> RunConfig:
     for section, body in data.items():
         if section not in _SECTIONS:
@@ -87,15 +113,25 @@ def parse_config(data: dict[str, Any]) -> RunConfig:
             raise ConfigError(f"[{section}]: unknown key(s): {', '.join(extra)}")
     kwargs: dict[str, Any] = {}
     run = data.get("run", {})
-    if "turn_threshold" in run:
-        kwargs["turn_threshold"] = _number(run["turn_threshold"], "run.turn_threshold", 0, 1)
-    if "max_share_below" in run:
-        kwargs["max_share_below"] = _number(run["max_share_below"], "run.max_share_below", 0, 1)
+    if "max_share_flagged" in run:
+        kwargs["max_share_flagged"] = _number(
+            run["max_share_flagged"], "run.max_share_flagged", 0, 1
+        )
     if "worst_turns" in run:
-        n = _number(run["worst_turns"], "run.worst_turns", 0)
-        if n != int(n):
-            raise ConfigError("run.worst_turns: must be a whole number")
-        kwargs["worst_turns"] = int(n)
+        kwargs["worst_turns"] = _whole(run["worst_turns"], "run.worst_turns", 0)
+    speech = data.get("spoken_duration", {})
+    if "words_per_minute" in speech:
+        kwargs["words_per_minute"] = _number(
+            speech["words_per_minute"], "spoken_duration.words_per_minute", 40, 400
+        )
+    if "max_turn_seconds" in speech:
+        kwargs["max_turn_seconds"] = _number(
+            speech["max_turn_seconds"], "spoken_duration.max_turn_seconds", 1
+        )
+    if "max_sentence_words" in speech:
+        kwargs["max_sentence_words"] = _whole(
+            speech["max_sentence_words"], "spoken_duration.max_sentence_words", 1
+        )
     enabled = data.get("metrics", {}).get("enabled")
     if enabled is not None:
         if not isinstance(enabled, list) or not all(isinstance(x, str) for x in enabled):

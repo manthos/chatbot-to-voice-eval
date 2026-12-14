@@ -31,8 +31,16 @@ class Findings:
     def overlaps(self, start: int, end: int) -> bool:
         return any(start < h.span.end and h.span.start < end for h in self.hits)
 
-    def add(self, start: int, end: int, key: str, penalty: float, label: str | None = None) -> bool:
-        if end <= start or self.overlaps(start, end):
+    def add(
+        self,
+        start: int,
+        end: int,
+        key: str,
+        penalty: float,
+        label: str | None = None,
+        allow_overlap: bool = False,
+    ) -> bool:
+        if end <= start or (not allow_overlap and self.overlaps(start, end)):
             return False
         span = Span(start, end, self.text[start:end], label or key)
         self.hits.append(Hit(span, key, penalty))
@@ -41,7 +49,7 @@ class Findings:
     def add_matches(self, pattern: re.Pattern[str], key: str, penalty: float) -> int:
         return sum(self.add(m.start(), m.end(), key, penalty) for m in pattern.finditer(self.text))
 
-    def finish(self, fixes: dict[str, str]) -> MetricResult:
+    def finish(self, fixes: dict[str, str], details: dict | None = None) -> MetricResult:
         hits = sorted(self.hits, key=lambda h: h.span.start)
         counted: dict[str, int] = {}
         charged: list[float] = []
@@ -56,6 +64,7 @@ class Findings:
             flags=flags,
             evidence=tuple(h.span for h in hits),
             suggested_fix="\n".join(lines) or None,
+            details=details or {},
         )
 
 

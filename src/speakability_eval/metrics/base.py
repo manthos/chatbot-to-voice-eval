@@ -49,6 +49,7 @@ class MetricResult:
     flags: tuple[str, ...] = ()
     evidence: tuple[Span, ...] = ()
     suggested_fix: str | None = None
+    details: dict[str, Any] = field(default_factory=dict)  # JSON-serialisable extra numbers
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.score <= 1.0:

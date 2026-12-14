@@ -68,14 +68,60 @@ RICH_TEXT_PENALTIES = {
     "citation_marker": 0.1,
 }
 
+# numbers_dates_units: one oddity at 0.25 sits exactly on the default metric threshold and
+# is tolerated; a date, or any two oddities, are flagged.
+NUMBERS_PENALTIES = {
+    "iso_date": 0.3,
+    "slash_date": 0.3,
+    "time_24h": 0.25,
+    "version": 0.25,
+    "currency_shorthand": 0.25,
+    "long_number": 0.25,
+    "numeric_range": 0.2,
+    "unit_abbrev": 0.15,
+}
+LONG_NUMBER_MIN_DIGITS = 6  # unformatted digit runs this long; 9+ are identifiers (see CODE_*)
+
+# spoken_duration.
+DEFAULT_WORDS_PER_MINUTE = 150.0
+DEFAULT_MAX_TURN_SECONDS = 20.0  # no charge up to this long
+DURATION_PENALTY_PER_SECOND = 0.02  # charged for each second beyond the free allowance
+DURATION_MAX_PENALTY = 0.6
+DEFAULT_MAX_SENTENCE_WORDS = 30  # spoken words
+LONG_SENTENCE_PENALTY = 0.15
+VERY_LONG_SENTENCE_EXTRA_WORDS = 20  # beyond the maximum: charged at the higher rate
+VERY_LONG_SENTENCE_PENALTY = 0.3
+# Words a voice would use for a symbol; anything not listed is not counted.
+SYMBOL_SPOKEN_WORDS = {
+    "%": 1,
+    "$": 1,
+    "\u20ac": 1,
+    "\u00a3": 1,
+    "\u00a5": 1,
+    "&": 1,
+    "+": 1,
+    "=": 1,
+    "/": 1,
+    "@": 1,
+    "#": 1,
+    "\u00b0": 1,
+    "<": 1,
+    ">": 1,
+    "~": 1,
+    "^": 1,
+    "\\": 1,
+}
+MAX_SPOKEN_NUMBER_DIGITS = 12  # longer digit strings are counted one word per digit
+
 # Run level.
 DEFAULT_WEIGHT = 1.0
-DEFAULT_TURN_THRESHOLD = 0.7  # a turn scoring below this is "below threshold"
-# A single metric below this also marks the turn: one URL, list, table or code fence does.
+# A turn is flagged when any metric scores below its threshold; one URL, list, table or
+# code fence is enough.
 DEFAULT_METRIC_THRESHOLD = 0.75
-DEFAULT_MAX_SHARE_BELOW = 0.25  # the run fails when more turns than this are below
+DEFAULT_MAX_SHARE_FLAGGED = 0.25  # the run fails when more turns than this are flagged
 DEFAULT_WORST_TURNS = 5
 LOWER_PERCENTILES = (10, 25)
+DURATION_PERCENTILES = (75, 90)
 
 DISCLAIMER = "Scores are diagnostic and not validated against human listeners."
 

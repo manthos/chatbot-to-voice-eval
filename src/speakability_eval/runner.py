@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from . import __version__
-from .aggregate import describe
+from .aggregate import describe, describe_seconds
 from .config import ConfigError, RunConfig
 from .metrics.base import Metric
 from .metrics.registry import MetricRegistry, default_registry
@@ -61,16 +62,19 @@ def run_messages(
     metrics = select_metrics(config, registry)
     conversations = build_turns(messages)
 
+    settings = config.metric_settings()
     turns_out: list[dict[str, Any]] = []
     for conv in conversations:
+        context = replace(conv.context, config=settings)
         for turn in conv.turns:
             results: dict[str, dict[str, Any]] = {}
             weighted = total_weight = 0.0
+            flagged_metrics: list[str] = []
             reasons: list[str] = []
             for metric in metrics:
-                if not metric.applies_to(turn, conv.context):
+                if not metric.applies_to(turn, context):
                     continue
-                r = metric.score(turn, conv.context)
+                r = metric.score(turn, context)
                 results[metric.id] = {
                     "score": r.score,
                     "flags": list(r.flags),
@@ -79,15 +83,14 @@ def run_messages(
                         for s in r.evidence
                     ],
                     "suggested_fix": r.suggested_fix,
+                    "details": r.details,
                 }
                 w = config.weight(metric.id)
                 weighted += w * r.score
                 total_weight += w
                 if r.score < config.threshold(metric.id):
+                    flagged_metrics.append(metric.id)
                     reasons.append(f"{metric.id} {r.score:.2f} < {config.threshold(metric.id):.2f}")
-            score = round(weighted / total_weight, 4) if total_weight > 0 else None
-            if score is not None and score < config.turn_threshold:
-                reasons.insert(0, f"overall {score:.2f} < {config.turn_threshold:.2f}")
             turns_out.append(
                 {
                     "conversation_id": turn.conversation_id,
@@ -96,9 +99,12 @@ def run_messages(
                     "user_text": turn.user_text,
                     "text": turn.text,
                     "message_spans": [list(s) for s in turn.message_spans],
-                    "score": score,
-                    "below_threshold": bool(reasons),
-                    "below_reasons": reasons,
+                    "flagged": bool(flagged_metrics),
+                    "flagged_metrics": flagged_metrics,
+                    "flag_reasons": reasons,
+                    "min_metric_score": min((m["score"] for m in results.values()), default=None),
+                    # secondary detail: the weighted mean of the metric scores
+                    "score": round(weighted / total_weight, 4) if total_weight > 0 else None,
                     "metrics": results,
                 }
             )
@@ -106,7 +112,8 @@ def run_messages(
     scored = [t for t in turns_out if t["score"] is not None]
     if not scored:
         raise ConfigError("no assistant turns with text to score")
-    overall = describe([t["score"] for t in scored], [t["below_threshold"] for t in scored])
+    flagged = [t for t in scored if t["flagged"]]
+    flagged_share = round(len(flagged) / len(scored), 4)
     per_metric: dict[str, Any] = {}
     for metric in metrics:
         rows = [t["metrics"][metric.id]["score"] for t in turns_out if metric.id in t["metrics"]]
@@ -115,32 +122,34 @@ def run_messages(
         stats["threshold"] = th
         stats["weight"] = config.weight(metric.id)
         per_metric[metric.id] = stats
+    seconds = [
+        t["metrics"]["spoken_duration"]["details"]["seconds"]
+        for t in turns_out
+        if "spoken_duration" in t["metrics"]
+    ]
 
-    passed = (
-        overall["median"] >= config.turn_threshold
-        and overall["share_below"] <= config.max_share_below
-    )
+    passed = flagged_share <= config.max_share_flagged
     fail_reasons = []
-    if overall["median"] < config.turn_threshold:
-        fail_reasons.append(f"median {overall['median']:.2f} < {config.turn_threshold:.2f}")
-    if overall["share_below"] > config.max_share_below:
+    if not passed:
         fail_reasons.append(
-            f"{overall['share_below']:.0%} of turns below threshold "
-            f"(allowed {config.max_share_below:.0%})"
+            f"{flagged_share:.0%} of turns flagged (allowed {config.max_share_flagged:.0%})"
         )
 
-    worst = sorted(scored, key=lambda t: (t["score"], -len(t["below_reasons"])))
+    worst = sorted(
+        flagged, key=lambda t: (t["min_metric_score"], -len(t["flagged_metrics"]), t["score"])
+    )
     worst_out = [
         {
             "conversation_id": t["conversation_id"],
             "turn_id": t["turn_id"],
+            "min_metric_score": t["min_metric_score"],
+            "flagged_metrics": t["flagged_metrics"],
             "score": t["score"],
-            "below_reasons": t["below_reasons"],
+            "flag_reasons": t["flag_reasons"],
             "flags": sorted({f for m in t["metrics"].values() for f in m["flags"]}),
             "excerpt": _excerpt(t["text"]),
         }
         for t in worst[: config.worst_turns]
-        if t["score"] < 1.0
     ]
 
     fixes = Counter(
@@ -165,8 +174,12 @@ def run_messages(
             "scored_turns": len(scored),
             "passed": passed,
             "fail_reasons": fail_reasons,
-            "overall": overall,
+            "flagged_turns": len(flagged),
+            "flagged_share": flagged_share,
+            "max_share_flagged": config.max_share_flagged,
             "per_metric": per_metric,
+            "turn_scores": describe([t["score"] for t in scored]),
+            "spoken_seconds": describe_seconds(seconds),
         },
         "worst_turns": worst_out,
         "suggested_voice_prompt": addendum,
@@ -176,33 +189,44 @@ def run_messages(
 
 def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
     s = report["summary"]
-    o = s["overall"]
+    o = s["turn_scores"]
     out = [
         f"speakeval run: {report['input']}",
         f"{s['scored_turns']} assistant turns in {s['conversations']} conversation(s), "
         f"{len(report['metrics'])} metrics",
         report["notice"],
         "",
-        f"Overall  median {o['median']:.2f}  p25 {o['p25']:.2f}  p10 {o['p10']:.2f}  "
-        f"min {o['min']:.2f}  mean {o['mean']:.2f}  "
-        f"below threshold {o['below_threshold']}/{o['n']} ({o['share_below']:.0%})",
+        f"Flagged turns  {s['flagged_turns']}/{s['scored_turns']} ({s['flagged_share']:.0%})  "
+        f"allowed {s['max_share_flagged']:.0%}  "
+        "(a turn is flagged when any metric is below its threshold)",
         "",
-        f"{'metric':<20}{'n':>4}{'median':>8}{'p25':>7}{'p10':>7}{'below':>7}",
+        f"{'metric':<22}{'flagged':>9}{'share':>7}{'median':>8}{'p25':>7}{'p10':>7}",
     ]
     for mid, m in s["per_metric"].items():
         if m["n"] == 0:
-            out.append(f"{mid:<20}{0:>4}  (never applied)")
+            out.append(f"{mid:<22}  (never applied)")
             continue
         out.append(
-            f"{mid:<20}{m['n']:>4}{m['median']:>8.2f}{m['p25']:>7.2f}{m['p10']:>7.2f}"
-            f"{m['below_threshold']:>5}/{m['n']}"
+            f"{mid:<22}{m['flagged']:>5}/{m['n']:<3}{m['share_flagged']:>7.0%}"
+            f"{m['median']:>8.2f}{m['p25']:>7.2f}{m['p10']:>7.2f}"
+        )
+    out += [
+        "",
+        f"Turn score (mean of metric scores, secondary)  median {o['median']:.2f}  "
+        f"p25 {o['p25']:.2f}  p10 {o['p10']:.2f}  min {o['min']:.2f}  mean {o['mean']:.2f}",
+    ]
+    d = s["spoken_seconds"]
+    if d["n"]:
+        out.append(
+            f"Spoken seconds (estimate)  median {d['median']:.1f}  p75 {d['p75']:.1f}  "
+            f"p90 {d['p90']:.1f}  max {d['max']:.1f}  total {d['total']:.0f}"
         )
     if report["worst_turns"]:
-        out += ["", "Worst turns"]
+        out += ["", "Worst turns (lowest metric score first)"]
         for w in report["worst_turns"]:
             out.append(
-                f"  {w['conversation_id']}#{w['turn_id']}  {w['score']:.2f}  "
-                f"[{', '.join(w['flags'])}]"
+                f"  {w['conversation_id']}#{w['turn_id']}  min {w['min_metric_score']:.2f}  "
+                f"{len(w['flagged_metrics'])} metric(s) flagged [{', '.join(w['flags'])}]"
             )
             out.append(f"    {w['excerpt']}")
     if report["suggested_voice_prompt"]:
