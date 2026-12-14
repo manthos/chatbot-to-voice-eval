@@ -26,6 +26,9 @@ or long identifiers).
 - Do not run `run` or `compare` on the held-out answers to tune anything. If you change the
   prompt, the questions or the config after seeing held-out numbers, those questions are
   dev questions now and you need new held-out ones.
+- The rules of the correctness guard were adjusted after the held-out results were seen (see
+  [limits.md](limits.md)), so the guard's figures on these 30 questions are not an independent
+  test of it. The flagged shares and the addendum were not changed.
 
 ## Setup
 
@@ -105,7 +108,9 @@ It still writes the report and the addendum. In a script, do not stop on that ex
   losing a fact is not counted as fixed. Do not pass `--addendum` to `compare` in this
   experiment; its lines would come from the held-out answers.
 - `chart` draws the flagged share before and after from `compare.json`: overall and per
-  metric, the number of paired turns, the answering model (read from the two `.meta.json`
+  metric, with the after bar in three parts (still flagged; no longer flagged but the guard
+  rules suspect a changed fact, hatched; no longer flagged with none suspected), the number
+  of paired turns, the answering model (read from the two `.meta.json`
   files; `--answering-model NAME` overrides them), the judge model or "rules only", and that
   the scores are diagnostic and not validated. It does not recompute anything.
 

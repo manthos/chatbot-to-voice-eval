@@ -120,9 +120,53 @@ def test_an_undetermined_finding_never_hides_a_suspected_one():
     assert {f.status for f in result.findings} == {SUSPECTED, UNDETERMINED}
 
 
-def test_each_value_counts_once():
-    assert compare_text("2 minutes and 2 minutes.", "two minutes.").status == SUSPECTED
+def test_a_value_still_there_in_another_form_is_not_missing_when_said_fewer_times():
+    # said three times, then once in words
+    before = "Wait 3 minutes. It takes up to 3 minutes. If it fails within 3 minutes, call us."
+    after = "Wait three minutes. If it fails, call us."
+    assert not any(f.kind == "number" for f in compare_text(before, after).findings)
+    assert compare_text("2 minutes and 2 minutes.", "two minutes.").status == guard.OK
     assert compare_text("2 minutes and 2 minutes.", "two minutes, two minutes.").status == guard.OK
+    # and said more times than before is not new either
+    assert compare_text("It takes 5 days.", "It takes five days. Yes, five days.").findings == ()
+
+
+def test_a_value_that_is_gone_is_reported_once_however_often_it_was_said():
+    result = compare_text("The fee is $40. So you pay $40 in total. That is $40.", "Ask support.")
+    assert [(f.kind, f.change, f.before) for f in result.findings] == [
+        ("number", "disappeared", "$40")
+    ]
+
+
+def test_a_fee_of_40_that_becomes_10_is_still_caught():
+    result = compare_text("The cancellation fee is $40.", "The cancellation fee is $10.")
+    assert result.status == SUSPECTED
+    assert [(f.kind, f.change, f.before, f.after) for f in result.findings] == [
+        ("number", "changed", "$40", "$10")
+    ]
+    # $10 is also in the first answer (a monthly rate): the lost $40 is still suspected
+    before = "You pay $10 for each remaining month. With 4 months left the fee is $40."
+    after = "You pay $10 for each remaining month. With four months left the fee is $10."
+    result = compare_text(before, after)
+    assert result.status == SUSPECTED
+    assert [(f.kind, f.change, f.before) for f in result.findings] == [
+        ("number", "disappeared", "$40")
+    ]
+
+
+def test_a_value_that_disappeared_next_to_a_repeated_one_is_still_caught():
+    before = "Wait 3 minutes. Unplug it for 30 seconds, then wait 3 minutes."
+    after = "Wait three minutes, then plug it in."
+    result = compare_text(before, after)
+    assert [(f.kind, f.change, f.before) for f in result.findings] == [
+        ("number", "disappeared", "30 seconds")
+    ]
+
+
+def test_a_repeated_code_is_not_missing_either():
+    before = "Call 555-0199 now. Again, 555-0199 is open all day."
+    assert compare_text(before, "Call 555-0199 now.").findings == ()
+    assert kinds(compare_text(before, "Call us now.")) == [("code", "disappeared")]
 
 
 # --- negations and conditions --------------------------------------------------------------
@@ -187,6 +231,44 @@ def test_a_negation_or_condition_that_may_be_reworded_is_undetermined():
     assert members.status == UNDETERMINED
     when = compare_text("It is free if it is unused.", "It is free when it is unused.")
     assert when.status == UNDETERMINED
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "If you have any other questions or need further assistance, feel free to ask!",
+        "If you'd like help with that, just let me know.",
+        "Let me know if you'd like help with that!",
+        "Feel free to reach out if you have any further questions.",
+        "If anything else comes up, we're here to help.",
+        "Please contact us if you need more information.",
+        "I can explain more if you'd like.",
+    ],
+)
+def test_a_closing_offer_is_not_a_condition(offer):
+    assert guard.extract(offer).conditions == []
+    result = compare_text(f"You can cancel in the app. {offer}", "You can cancel in the app.")
+    assert result.findings == () and result.status == guard.OK
+    added = compare_text("You can cancel in the app.", f"You can cancel in the app. {offer}")
+    assert added.findings == ()
+
+
+@pytest.mark.parametrize(
+    "real",
+    [
+        "If you'd like to cancel your plan, you pay a fee.",
+        "If the issue persists, contact support.",
+        "If you have questions about your bill, open the app and go to Billing.",
+        "If you need help resetting the Hub, hold the button for ten seconds.",
+        "If you'd like to proceed, you can cancel in the app.",
+        "If you need more time, the deadline moves to Friday.",
+        "Call us if you need further assistance with the installation fee.",
+    ],
+)
+def test_a_real_condition_next_to_offer_words_is_still_a_condition(real):
+    assert guard.extract(real).conditions
+    result = compare_text(f"Yes. {real}", "Yes.")
+    assert ("condition", "disappeared") in kinds(result)
 
 
 def test_the_negated_word_itself_is_not_a_rewording():

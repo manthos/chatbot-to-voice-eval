@@ -151,9 +151,10 @@ or with `speakeval replay` (below).
 `compare` scores both logs with the same config (and the same judge settings with `--judge`),
 then pairs turns by conversation id and position. A pair needs the same user text; a turn
 without a partner, or with different user text, is listed and left out instead of being paired.
-For the paired turns it reports, per metric, the flagged share before and after, the
-difference (negative is better) and how many turns were fixed, newly flagged or unchanged; the
-spoken-seconds distributions before and after; and the newly flagged turns. A metric counts for
+For the paired turns it reports, per metric and overall, the flagged share before and the same
+turns after, in three parts: still flagged, no longer flagged with a suspected fact change, and
+no longer flagged with none suspected (the middle part is never counted as an improvement);
+the spoken-seconds distributions before and after; and the newly flagged turns. A metric counts for
 a pair only when both sides scored it. Exit code 0 means the comparison ran, 2 bad input.
 
 With `--judge` each log gets its own client built from the same `[llm]` settings (so each has
@@ -189,6 +190,7 @@ figures without judges use the rules of the guard only; the model's findings cou
 figures with judges. It is a heuristic for English and does not read meaning: a lost name or
 instruction goes unseen without `--judge`, and a model's check is one small model's opinion,
 not validated.
+What the scores and the guard do not capture is in [docs/limits.md](docs/limits.md).
 
 ### Checking the guard
 

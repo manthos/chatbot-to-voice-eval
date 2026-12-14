@@ -197,7 +197,9 @@ def test_the_delta_is_after_minus_before_and_signed_for_improvement():
     r = compare(one(MARKUP), one(CLEAN))
     assert r["flagged_turns"]["delta"] == -1.0
     assert r["per_metric"]["markup"]["delta"] == -1.0
-    assert "-100 pts" in format_comparison(r)
+    text = format_comparison(r)
+    assert "pts" not in text  # a signed delta would count suspected fact changes as improvement
+    assert "before: flagged 1/1 (100%)" in text and "no longer flagged, none suspected 1/1" in text
 
 
 def test_only_metrics_scored_on_both_sides_count():
@@ -281,6 +283,41 @@ def test_a_fact_change_stops_a_turn_counting_as_fixed_without_touching_the_share
     assert changed["per_metric"]["markup"]["fixed_with_fact_change"] == 1
     assert [t["conversation_id"] for t in changed["fixed_with_fact_change_turns"]] == ["c"]
     assert changed["fixed_turns"] == []
+
+
+def test_the_console_shows_the_after_result_in_three_parts_and_never_a_clean_delta():
+    before = log(
+        ("fixed", [("q", MARKUP + " Wait 30 seconds.")]),
+        ("changed", [("q", MARKUP + " Wait 30 seconds.")]),
+        ("changed2", [("q", MARKUP + " Wait 30 seconds.")]),
+        ("still", [("q", MARKUP)]),
+        ("new", [("q", CLEAN)]),
+        ("calm", [("q", CLEAN)]),
+    )
+    after = log(
+        ("fixed", [("q", "Wait thirty seconds.")]),
+        ("changed", [("q", "Wait 40 seconds.")]),
+        ("changed2", [("q", "Wait 50 seconds.")]),
+        ("still", [("q", MARKUP)]),
+        ("new", [("q", MARKUP)]),
+        ("calm", [("q", CLEAN)]),
+    )
+    r = compare(before, after)
+    f = r["flagged_turns"]
+    assert (f["fixed"], f["fixed_with_fact_change"], f["newly_flagged"]) == (1, 2, 1)
+    assert f["unchanged_flagged"] == 1
+    text = format_comparison(r)
+    assert "before: flagged 4/6 (67%)" in text
+    assert "still flagged 2/6 (33%), 1 of them newly flagged" in text
+    assert "no longer flagged, fact change suspected 2/6 (33%)" in text
+    assert "no longer flagged, none suspected 1/6 (17%)" in text
+    assert "not a clean improvement" in text
+    # per metric: before, still, suspect, clean, new
+    (row,) = [x for x in text.splitlines() if x.startswith("markup")]
+    assert row.split() == ["markup", "6", "4", "2", "2", "1", "1"]
+    assert "pts" not in text
+    # the three parts and the turns that stayed flagged add up to the turns flagged before
+    assert f["fixed"] + f["fixed_with_fact_change"] + f["unchanged_flagged"] == f["flagged_before"]
 
 
 def test_undetermined_findings_do_not_block_a_fix():

@@ -1,12 +1,17 @@
 """`chart`: draw the flagged share before and after from a `compare` report.
 
 One horizontal pair of bars per row: the overall flagged share first (a turn counts as flagged
-when any metric is under its threshold), then every metric that scored paired turns. The image
-says how many turns were paired, which model wrote the answers, which model judged (or "rules
-only"), where the two logs came from, how many paired turns the correctness guard suspects of a
-changed fact, and that the scores are diagnostic and not validated against human listeners.
+when any metric is under its threshold), then every metric that scored paired turns. The before
+bar is the flagged share. The after bar has three parts, so that a suspected fact change is never
+drawn as a clean improvement: turns still flagged (newly flagged ones included), turns no longer
+flagged where the rules of the correctness guard suspect a changed fact (hatched), and turns no
+longer flagged with none suspected. The image says how many turns were paired, which model wrote
+the answers, which model judged (or "rules only"), where the two logs came from, what the
+overall row's parts are (the footnote is built from the same numbers as the bars), and that the
+scores are diagnostic and not validated against human listeners.
 
-The figures are the ones in the report; nothing is recomputed. The plotting library
+The figures are the ones in the report; nothing is recomputed (the parts are checked to add
+up, and a report whose parts do not is refused). The plotting library
 (matplotlib) is an optional dependency: `uv sync --extra chart`. Reading the report and building
 the rows needs nothing; only `render` imports it.
 """
@@ -22,6 +27,8 @@ from .scoring import DISCLAIMER
 
 BEFORE_COLOR = "#257de0"  # categorical slots 1 and 2 of a validated light palette
 AFTER_COLOR = "#f47230"
+SUSPECT_COLOR = "#b3541c"  # hatched: no longer flagged, but a fact change is suspected
+CLEAN_COLOR = "#2a9d8f"  # no longer flagged, none suspected
 INK = "#191919"
 INK_SECONDARY = "#666666"
 GRID = "#e6e6e6"
@@ -36,9 +43,21 @@ class Row:
     label: str
     paired_turns: int
     flagged_before: int
-    flagged_after: int
+    flagged_after: int  # still flagged: the turns flagged after, newly flagged ones included
     share_before: float
     share_after: float
+    newly_flagged: int  # of flagged_after
+    suspected_fixed: int  # no longer flagged, the guard suspects a changed fact
+    clean_fixed: int  # no longer flagged, none suspected
+    with_model: bool = False  # the suspicion includes the model's fact check
+
+    @property
+    def share_suspected(self) -> float:
+        return self.suspected_fixed / self.paired_turns
+
+    @property
+    def share_clean(self) -> float:
+        return self.clean_fixed / self.paired_turns
 
 
 @dataclass(frozen=True)
@@ -49,16 +68,27 @@ class ChartData:
     judge_model: str | None  # None: rules only
     before_name: str
     after_name: str
-    suspected_fact_changes: int  # paired turns the rules of the guard suspect of a changed fact
+    suspected_fact_changes: int  # all paired turns the rules of the guard suspect, flagged or not
     notice: str = DISCLAIMER
 
 
-def _row(label: str, block: dict[str, Any]) -> Row | None:
+_PART_KEYS = ("fixed", "fixed_with_fact_change", "newly_flagged", "unchanged_flagged")
+
+
+def _row(label: str, block: dict[str, Any], with_model: bool = False) -> Row | None:
     n = block.get("paired_turns")
     sb, sa = block.get("share_before"), block.get("share_after")
     if not n or sb is None or sa is None:
         return None
-    return Row(label, n, block["flagged_before"], block["flagged_after"], sb, sa)
+    missing = [k for k in _PART_KEYS if not isinstance(block.get(k), int)]
+    if missing:
+        raise ChartError(f"{label}: the report has no {', '.join(missing)} (an older report?)")
+    fixed, suspected = block["fixed"], block["fixed_with_fact_change"]
+    new, kept = block["newly_flagged"], block["unchanged_flagged"]
+    fb, fa = block["flagged_before"], block["flagged_after"]
+    if fixed + suspected + kept != fb or kept + new != fa:
+        raise ChartError(f"{label}: the parts of the report do not add up to its flagged counts")
+    return Row(label, n, fb, fa, sb, sa, new, suspected, fixed, with_model)
 
 
 def answering_model_from_inputs(report: dict[str, Any]) -> str | None:
@@ -95,10 +125,10 @@ def chart_data(report: dict[str, Any], answering_model: str | None = None) -> Ch
         raise ChartError("the report has no paired turn scored on both sides")
     rows.append(overall)
     with_judges = report.get("flagged_turns_with_judges")
-    if with_judges and (r := _row("Overall, with judges", with_judges)):
+    if with_judges and (r := _row("Overall, with judges", with_judges, with_model=True)):
         rows.append(r)
     for mid, block in report["per_metric"].items():
-        if r := _row(mid, block):
+        if r := _row(mid, block, with_model=block.get("kind") == "judge"):
             rows.append(r)
     judge_model = None
     if report.get("judging"):
@@ -119,6 +149,27 @@ def chart_data(report: dict[str, Any], answering_model: str | None = None) -> Ch
     )
 
 
+def footnote_lines(data: ChartData) -> list[str]:
+    """The text under the chart about the guard, built from the numbers of the overall row (the
+    first one), so that it says what the bars show."""
+    overall = data.rows[0]
+    still = overall.flagged_after - overall.newly_flagged  # flagged before and after
+    lines = [
+        "Hatched = no longer flagged, but the guard rules suspect a changed fact: not a clean "
+        "improvement.",
+        f"Overall, of {overall.flagged_before} turns flagged before: {still} still flagged, "
+        f"{overall.suspected_fixed} no longer flagged with a suspected fact change, "
+        f"{overall.clean_fixed} no longer flagged with none suspected"
+        + (f"; {overall.newly_flagged} more are newly flagged." if overall.newly_flagged else "."),
+        f"Over all {overall.paired_turns} paired turns, flagged or not, the guard rules suspect a "
+        f"changed fact in {data.suspected_fact_changes} (numbers, times, dates, codes, negations "
+        f"and conditions only).",
+    ]
+    if any(r.with_model for r in data.rows):
+        lines.append("Rows with judges also count the fact check of the model.")
+    return lines
+
+
 def render(data: ChartData, out: str | Path) -> None:
     """Write the chart as an image (the format follows the extension: .png, .svg, .pdf)."""
     try:
@@ -133,36 +184,66 @@ def render(data: ChartData, out: str | Path) -> None:
         ) from exc
 
     n_rows = len(data.rows)
-    fig_h = 2.6 + 0.62 * n_rows
-    fig, ax = plt.subplots(figsize=(9.2, fig_h), dpi=150)
+    notes = footnote_lines(data)
+    fig_h = 3.1 + 0.62 * n_rows + 0.26 * len(notes)
+    fig, ax = plt.subplots(figsize=(10.4, fig_h), dpi=150)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
     bar_h, gap = 0.34, 0.02
+    longest = 0.0
     for i, row in enumerate(data.rows):
-        for k, (share, count, color) in enumerate(
+        y_before = i - 0.5 * (bar_h + gap)
+        y_after = i + 0.5 * (bar_h + gap)
+        ax.barh(y_before, row.share_before * 100, height=bar_h, color=BEFORE_COLOR, zorder=3)
+        ax.text(
+            row.share_before * 100 + 1.2,
+            y_before,
+            f"{row.flagged_before} of {row.paired_turns} flagged",
+            va="center",
+            ha="left",
+            fontsize=8.5,
+            color=INK,
+        )
+        left = 0.0
+        parts = (
+            (row.flagged_after, row.share_after, dict(color=AFTER_COLOR)),
             (
-                (row.share_before, row.flagged_before, BEFORE_COLOR),
-                (row.share_after, row.flagged_after, AFTER_COLOR),
-            )
-        ):
-            y = i + (k - 0.5) * (bar_h + gap)
-            ax.barh(y, share * 100, height=bar_h, color=color, zorder=3)
-            ax.text(
-                share * 100 + 1.2,
-                y,
-                f"{share * 100:.0f}%  ({count} of {row.paired_turns})",
-                va="center",
-                ha="left",
-                fontsize=8.5,
-                color=INK,
-            )
+                row.suspected_fixed,
+                row.share_suspected,
+                dict(facecolor="white", edgecolor=SUSPECT_COLOR, hatch="////", linewidth=1.0),
+            ),
+            (row.clean_fixed, row.share_clean, dict(color=CLEAN_COLOR)),
+        )
+        for count, share, style in parts:
+            if count:
+                ax.barh(y_after, share * 100, left=left, height=bar_h, zorder=3, **style)
+            left += share * 100
+        nothing = row.flagged_before == 0 and row.flagged_after == 0
+        ax.text(
+            left + 1.2,
+            y_after,
+            "0 flagged after"
+            if nothing
+            else f"{row.flagged_after} still flagged · {row.suspected_fixed} fact change "
+            f"suspected · {row.clean_fixed} none suspected",
+            va="center",
+            ha="left",
+            fontsize=8.5,
+            color=INK,
+        )
+        longest = max(longest, left, row.share_before * 100)
     ax.set_yticks(range(n_rows))
     ax.set_yticklabels([f"{r.label}\nn = {r.paired_turns}" for r in data.rows], fontsize=9)
     ax.invert_yaxis()
-    ax.set_xlim(0, 118)
-    ax.set_xticks(range(0, 101, 20))
-    ax.set_xticklabels([f"{t}%" for t in range(0, 101, 20)], fontsize=8.5, color=INK_SECONDARY)
-    ax.set_xlabel("Share of paired turns flagged (lower is better)", fontsize=9, color=INK)
+    ax.set_xlim(0, longest + 50)
+    ticks = list(range(0, int(longest) + 1, 20 if longest > 40 else 10))
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([f"{t}%" for t in ticks], fontsize=8.5, color=INK_SECONDARY)
+    ax.set_xlabel(
+        "Share of paired turns (before: flagged; after: flagged, then no longer flagged)",
+        fontsize=9,
+        color=INK,
+    )
     ax.xaxis.grid(True, color=GRID, linewidth=0.8, zorder=0)
     ax.set_axisbelow(True)
     for side in ("top", "right", "left"):
@@ -173,9 +254,25 @@ def render(data: ChartData, out: str | Path) -> None:
     ax.legend(
         handles=[
             plt.Rectangle((0, 0), 1, 1, color=BEFORE_COLOR, label=f"before ({data.before_name})"),
-            plt.Rectangle((0, 0), 1, 1, color=AFTER_COLOR, label=f"after ({data.after_name})"),
+            plt.Rectangle(
+                (0, 0), 1, 1, color=AFTER_COLOR, label=f"after ({data.after_name}): still flagged"
+            ),
+            plt.Rectangle(
+                (0, 0),
+                1,
+                1,
+                facecolor="white",
+                edgecolor=SUSPECT_COLOR,
+                hatch="////",
+                label="after: no longer flagged, fact change suspected",
+            ),
+            plt.Rectangle(
+                (0, 0), 1, 1, color=CLEAN_COLOR, label="after: no longer flagged, none suspected"
+            ),
         ],
-        loc="lower right",
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.12),
+        ncol=2,
         frameon=False,
         fontsize=8.5,
         labelcolor=INK,
@@ -191,14 +288,9 @@ def render(data: ChartData, out: str | Path) -> None:
         fontsize=9,
         color=INK_SECONDARY,
     )
-    fig.text(
-        0.02,
-        0.02 + 0.30 / fig_h,
-        f"Correctness guard (rules): a fact looks changed in {data.suspected_fact_changes} of "
-        f"{data.paired_turns} paired turns; such turns are not counted as fixed.",
-        fontsize=8,
-        color=INK_SECONDARY,
-    )
+    base = 0.02 + 0.30 / fig_h
+    for k, line in enumerate(reversed(notes)):
+        fig.text(0.02, base + 0.24 * k / fig_h, line, fontsize=8, color=INK_SECONDARY)
     fig.text(
         0.02,
         0.02,
@@ -206,7 +298,8 @@ def render(data: ChartData, out: str | Path) -> None:
         fontsize=8,
         color=INK_SECONDARY,
     )
-    fig.subplots_adjust(left=0.27, right=0.97, top=1 - 0.85 / fig_h, bottom=1.05 / fig_h)
+    bottom = (1.05 + 0.24 * len(notes) + 0.75) / fig_h
+    fig.subplots_adjust(left=0.24, right=0.97, top=1 - 0.85 / fig_h, bottom=bottom)
     try:
         fig.savefig(out, facecolor="white")
     except OSError as exc:

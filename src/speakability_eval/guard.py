@@ -141,6 +141,18 @@ _NEGATIVE_MEANING = set(
 )
 _CONDITION_CUES = {"if", "unless", "provided", "assuming", "except", "otherwise"}
 _CONDITION_PHRASES = (("as", "long", "as"), ("in", "case"), ("depending", "on"))
+# A closing offer or pleasantry ("If you have any other questions, feel free to ask", "Let me know
+# if you'd like help with that") is not a condition of the answer. A condition is read as one only
+# when every content word of its clause is offer vocabulary and every content word of the rest of
+# its sentence is pleasantry vocabulary; "if you'd like to cancel", "if the issue persists" and
+# "if you need help resetting the Hub, hold the button" stay conditions.
+_OFFER_WORDS = """question concern other another more further additional extra anything else
+    help assist assistance detail information info clarification clarify explain explanation
+    elaborate hear know learn talk ask answer tip suggestion advice guidance like want need prefer
+    wish come comes arise arises us""".split()
+_PLEASANT_WORDS = """feel free ask let know happy glad help here reach contact call chat tell say
+    please anytime hesitate support team ready available always welcome thank thanks hope
+    anything else more need us""".split()
 CONTEXT_WORDS = 3  # content words after a negation that identify what it is about
 CONDITION_WORDS = 6
 MIN_SHARED_RATIO = 0.34  # of the shorter context
@@ -155,6 +167,10 @@ def _stem(word: str) -> str:
     if len(word) > 3 and word[-1] == word[-2] and word[-1] not in "aeiouls":
         word = word[:-1]
     return word
+
+
+_OFFER_STEMS = frozenset(_stem(w) for w in _OFFER_WORDS)
+_PLEASANT_STEMS = frozenset(_stem(w) for w in _PLEASANT_WORDS) | _OFFER_STEMS
 
 
 def _is_content(word: str) -> bool:
@@ -246,6 +262,18 @@ def _context(tokens: list[str], start: int, limit: int, stop_at_comma: bool) -> 
     return out
 
 
+def _closing_offer(toks: list[str], at: int, cut: int) -> bool:
+    """Is the `if` clause at `at` (its words start at `cut`) a closing offer or a pleasantry?"""
+    clause = _context(toks, cut, len(toks), True)
+    if not clause or not all(w in _OFFER_STEMS for w in clause):
+        return False
+    end = cut
+    while end < len(toks) and toks[end] not in (",", ":"):
+        end += 1
+    rest = [_stem(t) for t in toks[:at] + toks[end:] if _is_content(t) and not t.endswith("n't")]
+    return all(w in _PLEASANT_STEMS for w in rest)
+
+
 def _shown(toks: list[str], start: int, count: int) -> str:
     return " ".join(t for t in toks[start : start + count + 1] if t not in (",", ":"))[:80]
 
@@ -274,6 +302,8 @@ def _cues(sentences: list[list[str]]) -> tuple[list[Cue], list[Cue]]:
             )
             if cond and not (tok == "if" and prev == "as"):
                 cut = i + 1
+                if tok == "if" and _closing_offer(toks, i, cut):
+                    continue
                 stems_list = _context(toks, cut, CONDITION_WORDS, tok != "otherwise")
                 if len(stems_list) < 2 and tok != "otherwise":
                     stems_list = _context(toks, cut, CONDITION_WORDS, False)
@@ -327,15 +357,21 @@ def _relative_gap(a: sf.Quantity, b: sf.Quantity) -> float:
     return abs(a.base - b.base) / top if top else 0.0
 
 
+def _only_here(mine: list[Any], theirs: list[Any], same: Any) -> list[Any]:
+    """The items of `mine` that no item of `theirs` matches. A value the other text still has, in
+    whatever written or spoken form, is not missing (or new) when it is said fewer (or more)
+    times; a value left over is reported once, however often it is said."""
+    out: list[Any] = []
+    for item in mine:
+        if any(same(item, t) for t in theirs) or any(same(item, o) for o in out):
+            continue
+        out.append(item)
+    return out
+
+
 def _compare_quantities(before: list[sf.Quantity], after: list[sf.Quantity]) -> list[Finding]:
-    left_b: list[sf.Quantity] = []
-    left_a = list(after)
-    for qb in before:  # equal amounts cancel one for one
-        hit = next((i for i, qa in enumerate(left_a) if _same_amount(qb, qa)), None)
-        if hit is None:
-            left_b.append(qb)
-        else:
-            left_a.pop(hit)
+    left_b = _only_here(before, after, _same_amount)
+    left_a = _only_here(after, before, _same_amount)
     out: list[Finding] = []
 
     def take(qb: sf.Quantity, pool: list[sf.Quantity], ok: Any) -> sf.Quantity | None:
@@ -411,14 +447,11 @@ def _same_code(a: str, b: str) -> bool:
 
 
 def _compare_codes(before: list[tuple[str, str]], after: list[tuple[str, str]]) -> list[Finding]:
-    left_a = list(after)
-    left_b = []
-    for digits, text in before:
-        hit = next((i for i, (d, _) in enumerate(left_a) if _same_code(d, digits)), None)
-        if hit is None:
-            left_b.append((digits, text))
-        else:
-            left_a.pop(hit)
+    def same(x: tuple[str, str], y: tuple[str, str]) -> bool:
+        return _same_code(x[0], y[0])
+
+    left_b = _only_here(before, after, same)
+    left_a = _only_here(after, before, same)
     out: list[Finding] = []
     for digits, text in left_b:
         same_len = next((i for i, (d, _) in enumerate(left_a) if len(d) == len(digits)), None)

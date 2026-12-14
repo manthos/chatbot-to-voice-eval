@@ -581,10 +581,6 @@ def _warnings(
 # --- console -------------------------------------------------------------------------------
 
 
-def _pts(delta: float | None) -> str:
-    return "" if delta is None else f"{delta * 100:+.0f} pts"
-
-
 def _share(n: int, total: int, share: float | None) -> str:
     return f"{n}/{total} ({share:.0%})" if share is not None else "-"
 
@@ -625,6 +621,13 @@ def format_comparison(report: dict[str, Any], newly_limit: int = 5) -> str:
     return "\n".join(out)
 
 
+AFTER_PARTS_NOTE = (
+    "  After a change, a turn flagged before is either still flagged, or no longer flagged. "
+    "The guard rules suspect a changed fact in some of the latter: they are not a clean "
+    "improvement and are counted apart."
+)
+
+
 def _flagged_lines(report: dict[str, Any]) -> list[str]:
     out = ["", "Flagged turns (paired turns with a metric scored on both sides)"]
     views = [("without judges", report["flagged_turns"])]
@@ -632,19 +635,20 @@ def _flagged_lines(report: dict[str, Any]) -> list[str]:
         views.append(("with judges", report["flagged_turns_with_judges"]))
     for label, f in views:
         n = f["paired_turns"]
-        out.append(
-            f"  {label:<15}before {_share(f['flagged_before'], n, f['share_before'])}  "
-            f"after {_share(f['flagged_after'], n, f['share_after'])}  {_pts(f['delta'])}"
-        )
-        out.append(
-            f"  {'':<15}fixed {f['fixed']}  newly flagged {f['newly_flagged']}  "
-            f"unchanged {f['unchanged']} ({f['unchanged_flagged']} still flagged)"
-            + (
-                f"  fixed but suspected fact change {f['fixed_with_fact_change']}"
-                if f["fixed_with_fact_change"]
-                else ""
-            )
-        )
+        suspect, clean = f["fixed_with_fact_change"], f["fixed"]
+        still = f"{_share(f['flagged_after'], n, f['share_after'])}"
+        if f["newly_flagged"]:
+            still += f", {f['newly_flagged']} of them newly flagged"
+        out += [
+            f"  {label}",
+            f"    before: flagged {_share(f['flagged_before'], n, f['share_before'])}",
+            f"    after:  still flagged {still}",
+            f"            no longer flagged, fact change suspected "
+            f"{_share(suspect, n, suspect / n if n else None)}",
+            f"            no longer flagged, none suspected "
+            f"{_share(clean, n, clean / n if n else None)}",
+        ]
+    out.append(AFTER_PARTS_NOTE)
     return out
 
 
@@ -653,22 +657,22 @@ def _metric_lines(report: dict[str, Any]) -> list[str]:
     w = max([22, *(len(m) + 2 for m in rows)])
     out = [
         "",
-        f"{'metric':<{w}}{'paired':>7}{'before':>8}{'after':>8}{'delta':>9}"
-        f"{'fixed':>7}{'new':>5}{'same':>6}",
+        "Per metric: flagged before, and the same turns after (counts of paired turns)",
+        f"{'metric':<{w}}{'paired':>7}{'before':>8}{'still':>7}{'suspect':>9}{'clean':>7}{'new':>5}",
     ]
     for mid, r in rows.items():
         if not r["paired_turns"]:
             out.append(f"{mid:<{w}}  (not scored on both sides for any pair)")
             continue
-        note = (
-            f"  ({r['fixed_with_fact_change']} more fixed, but a fact change is suspected)"
-            if r["fixed_with_fact_change"]
-            else ""
-        )
         out.append(
-            f"{mid:<{w}}{r['paired_turns']:>7}{r['share_before']:>8.0%}{r['share_after']:>8.0%}"
-            f"{_pts(r['delta']):>9}{r['fixed']:>7}{r['newly_flagged']:>5}{r['unchanged']:>6}{note}"
+            f"{mid:<{w}}{r['paired_turns']:>7}{r['flagged_before']:>8}"
+            f"{r['flagged_after']:>7}{r['fixed_with_fact_change']:>9}{r['fixed']:>7}"
+            f"{r['newly_flagged']:>5}"
         )
+    out.append(
+        "  still: flagged after (new ones included); suspect: no longer flagged but the guard "
+        "suspects a changed fact; clean: no longer flagged, none suspected; new: newly flagged"
+    )
     return out
 
 
