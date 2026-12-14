@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.set_defaults(func=_validate)
     r = sub.add_parser(
         "run",
-        help="score a log with the rule metrics",
+        help="score a log with the rule and simulation metrics",
         description="Exit 0 on pass, 1 when below threshold, 2 on bad input.",
     )
     r.add_argument("log")

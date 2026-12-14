@@ -21,7 +21,7 @@ uv sync                                  # setup (uses .python-version)
 uv run pytest                            # test
 uv run ruff check .                      # lint
 uv run speakeval validate FILE.jsonl     # validate a log (built)
-uv run speakeval run FILE.jsonl          # score a log with the rule metrics (built)
+uv run speakeval run FILE.jsonl          # score a log with rule and simulation metrics (built)
 uv run speakeval run FILE.jsonl --config run.toml --out reports/run.json
                                          # exit 0 pass, 1 below threshold, 2 bad input
 uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
@@ -34,8 +34,10 @@ uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
 - `src/speakability_eval/metrics/base.py`: Metric, Turn, Context, MetricResult, Span
 - `src/speakability_eval/metrics/registry.py`: registry, directory and entry-point loading
 - `src/speakability_eval/metrics/builtin/`: built-in rule metrics (`markup`, `urls_and_codes`,
-  `structure`, `visual_references`, `rich_elements`, `numbers_dates_units`, `spoken_duration`);
-  `_common.py` holds the shared finding collector and `RuleMetric` base
+  `structure`, `visual_references`, `rich_elements`, `numbers_dates_units`, `spoken_duration`)
+  and the simulation metric `interruption_robustness`; `_common.py` holds the shared finding
+  collector and `RuleMetric` base; `_key_facts.py` holds the key-fact extractor interface and
+  its rule implementation
 - `src/speakability_eval/scoring.py`: every scoring constant and run default, in one place
 - `src/speakability_eval/turns.py`: merges assistant messages into turns, attaches user context
 - `src/speakability_eval/config.py`: optional TOML config for `run`
@@ -64,8 +66,10 @@ and `description`; implement `applies_to(turn, context)` (default True) and
 `score(turn, context)` returning `MetricResult(score 0-1 with 1 best, flags, evidence spans,
 suggested_fix, details)`; `details` is an optional JSON-serialisable dict that goes into the
 report (`spoken_duration` puts words and seconds there). `Context.config` carries the run's
-metric settings (`words_per_minute`, `max_turn_seconds`, `max_sentence_words`). `MetricRegistry` loads built-ins, a user directory of `.py` files, and entry
-points in group `speakability_eval.metrics`. Duplicate ids and bad kinds raise `RegistryError`.
+metric settings (`words_per_minute`, `max_turn_seconds`, `max_sentence_words`, and an
+`interruption_robustness` dict). `MetricRegistry` loads built-ins, a user directory of `.py`
+files, and entry points in group `speakability_eval.metrics`. Duplicate ids and bad kinds raise
+`RegistryError`.
 
 Built-in metrics, status:
 - markup: built (rule)
@@ -75,12 +79,12 @@ Built-in metrics, status:
 - visual_references: built (rule)
 - numbers_dates_units: built (rule)
 - spoken_duration: built (rule)
+- interruption_robustness: built (simulation, rules only, no LLM)
 - conciseness_judge: not built
 - speakability_judge: not built
-- interruption_robustness: not built
 
-Rule metrics apply to assistant turns with text only (`rich_elements` also to element-only
-turns). Evidence spans are character offsets into the merged turn text. Findings in
+Rule metrics and `interruption_robustness` apply to assistant turns with text only
+(`rich_elements` also to element-only turns). Evidence spans are character offsets into the merged turn text. Findings in
 `elements` have no offsets, so they appear as flags such as `element[0]:card:Title`.
 
 ## Turns, scoring and `run`
@@ -107,7 +111,8 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
   `enabled`; `[weights]` and `[thresholds]` keyed by metric id; `[spoken_duration]`
   `words_per_minute` (150), `max_turn_seconds` (20, free allowance), `max_sentence_words`
   (30). Unknown keys and ids are errors, so the old `turn_threshold` and `max_share_below`
-  keys are rejected. Only rule metrics run; judge ids are refused.
+  keys are rejected. `[interruption_robustness]` `cut_points`, `seconds`, `word_boundaries`,
+  `stop_lag_seconds`. Rule and simulation metrics run by default; judge ids are refused.
 - Exit codes for `run`: 0 pass, 1 below threshold, 2 bad input (log, config, unreadable file,
   no assistant turns). `validate` still exits 1 on an invalid log.
 - Every report (console and JSON) says: "Scores are diagnostic and not validated against
@@ -132,6 +137,36 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
 - It charges 0.02 per second beyond `max_turn_seconds` (capped at 0.6; evidence runs from the
   sentence where the allowance runs out to the end) and 0.15 per sentence over
   `max_sentence_words` spoken words (0.3 when 20 words over).
+
+## interruption_robustness
+- A text simulation of a listener cutting the voice off. It does not measure real barge-in,
+  whether people interrupt at these points, or recognition errors. Every report says so.
+- Key facts come from a `FactExtractor` (`_key_facts.RuleFactExtractor`); the metric also
+  takes an optional `FactConfirmer` so an LLM can confirm or correct facts later. Each fact
+  has a type (`direct_answer`, `action`, `condition`, `caveat` (label `warning`), `negation`
+  (label `negation` or `reversal`), `follow_up`), an importance (high, medium, low) and a span.
+- The direct answer is matched to the question type of the last user question: yes_no (an
+  opening yes/no word, or the question mirrored: "you can", "it's"), number (with qualifier
+  and unit; for how long/far/much the unit family must match), date, name (title-case
+  words). Open questions give `not_expected`; no match gives `not_identified`, never a guess.
+  The run summary reports the share of each.
+- Cuts: `sentence`, `clause`, `list_item`, `first_number`, `conclusion`, `seconds` (2, 4, 6,
+  10), optional `word_boundaries` (off). Cuts snap to token ends; timing reuses
+  `spoken_duration.spoken_units` (same words-per-minute estimate). Heard text is the prefix to
+  the cut plus `stop_lag_seconds` (0.8) of whole words.
+- Risks, decided by rules: `yes_no_before_condition` (high for yes, medium for no),
+  `number_without_qualifier` (number said before the cut, unit or qualifier not heard; medium
+  for the answer, low otherwise), `action_before_warning` (high), `late_negation` (a
+  clause-initial negation (high) or reversal (medium) not heard after the claim began).
+  A condition or warning belongs to the answer or action when it is in the same sentence or
+  opens the next one; one sentence further makes the cut `undetermined`, as does a cut inside
+  a multi-word answer. Undetermined cuts are never charged or counted as safe.
+- Score: each distinct risk charged once at its worst severity (0.3, 0.15, 0.05), plus a
+  late-answer charge when the direct answer starts after 3 seconds (leading conditions in the
+  same sentence do not count). Details: facts, every cut (coverage, delivered, lost, status),
+  coverage at each configured second, seconds to the answer, risky cuts by severity, three
+  worst cuts with the heard prefix. The run summary gives distributions and shares
+  (`summary.interruption`).
 
 ## Vendored code and licence
 - Source: https://github.com/ServiceNow/eva at commit d91b9821ef92a782673aa76c6cbe152003a20c81
@@ -159,7 +194,11 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
   200.
 - The turn mean is diluted by metrics that did not fire, which is why it no longer decides
   anything; the per-metric threshold (0.75 default) is a judgement call.
-- The judge and simulation metrics are not built; `run` uses rules only.
+- The judge metrics are not built; `run` uses rules and the interruption simulation only.
+- `interruption_robustness` is regex heuristics, English only: imperative verbs, warning,
+  condition and negation words are fixed lists; a far-away warning cannot be tied to its step
+  (undetermined); only yes/no answers are checked against conditions; the stop lag and cut
+  points are assumptions, not measured listener behaviour.
 - Spoken-word counts and seconds are an estimate: no pronunciation, pauses, abbreviations
   read as words, or language other than English. Sentence splitting is a regex and knows only
   a few abbreviations.
@@ -177,3 +216,4 @@ turns). Evidence spans are character offsets into the merged turn text. Findings
 - How should per-turn scores aggregate to per-conversation scores? (per-run is the flagged share;
   there is no per-conversation score yet)
 - Is a human listening study feasible to calibrate the scores?
+- What stop lag and which cut points match real voice stacks and listeners?

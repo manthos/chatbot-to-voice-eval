@@ -1,4 +1,7 @@
 from speakability_eval.metrics.base import Context, Turn
+from speakability_eval.metrics.builtin.interruption_robustness import (
+    InterruptionRobustnessMetric,
+)
 from speakability_eval.metrics.builtin.markup import MarkupMetric
 from speakability_eval.metrics.builtin.numbers_dates_units import NumbersDatesUnitsMetric
 from speakability_eval.metrics.builtin.rich_elements import RichElementsMetric
@@ -17,6 +20,7 @@ METRICS = {
         RichElementsMetric(),
         NumbersDatesUnitsMetric(),
         SpokenDurationMetric(),
+        InterruptionRobustnessMetric(),
     )
 }
 

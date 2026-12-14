@@ -60,9 +60,10 @@ def test_score_range():
         MetricResult(score=1.5)
 
 
-def test_builtins_are_the_rule_metrics():
+def test_builtins_are_the_rule_and_simulation_metrics():
     reg = default_registry()
     assert reg.ids() == [
+        "interruption_robustness",
         "markup",
         "numbers_dates_units",
         "rich_elements",
@@ -71,7 +72,9 @@ def test_builtins_are_the_rule_metrics():
         "urls_and_codes",
         "visual_references",
     ]
-    assert {reg.get(i).kind for i in reg.ids()} == {"rule"}
+    kinds = {i: reg.get(i).kind for i in reg.ids()}
+    assert kinds.pop("interruption_robustness") == "simulation"
+    assert set(kinds.values()) == {"rule"}
 
 
 def test_load_directory(tmp_path):

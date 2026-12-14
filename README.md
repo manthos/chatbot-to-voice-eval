@@ -2,20 +2,57 @@
 
 An offline command-line tool that checks saved chatbot or text-agent answers
 for speakability, before the agent becomes a voice agent. It reads a JSONL log
-and (planned) produces scores, a report and a suggested voice-prompt addendum.
-It does no audio work and never calls a live agent.
+and produces per-turn scores, a report and suggested voice-prompt lines.
+It does no audio work and never calls a live agent or a model.
 
-Status: early scaffold. The log schema, metric plugin interface, registry and
-vendored judge-prompt templates exist. No metrics are built yet.
+Status: rule metrics (markup, URLs and codes, lists and tables, visual
+references, rich elements, numbers and dates, spoken duration) and one
+simulation metric (`interruption_robustness`) are built. The LLM judge metrics
+and `compare` are not built yet. Scores are diagnostic and not validated
+against human listeners.
 
 ## Quick start
 
 ```bash
 uv sync
 uv run speakeval validate examples/sample.jsonl
+uv run speakeval run examples/sample.jsonl
+uv run speakeval run examples/sample.jsonl --config run.toml --out reports/run.json
 uv run pytest
 uv run ruff check .
 ```
+
+`run` prints a summary and exits 0 when the share of flagged turns is within
+the limit (default 25%), 1 when it is above, and 2 on bad input. A turn is
+flagged when any metric scores below its threshold (default 0.75). `--out`
+writes the full JSON report: every metric result with evidence offsets, the
+distributions, the worst turns and the suggested voice-prompt lines. All
+config keys are listed in `src/speakability_eval/config.py`.
+
+## Interruption robustness ("key facts first")
+
+`interruption_robustness` asks what a listener takes away if they cut the
+voice off at a plausible point. It finds key facts by rules: the direct
+answer, matched to the question type (yes/no, number, date, name), plus
+actions, conditions, warnings, negations and follow-up questions. When no
+direct answer can be identified, it says so rather than guessing. It then
+cuts the answer at sentence ends, clause boundaries, list items, the first
+number or conclusion marker, and after 2, 4, 6 and 10 seconds of estimated
+speech. At each cut the listener hears the text up to the cut, plus the
+words spoken during a stop lag (0.8 s by default). Each cut gets a key-fact
+coverage figure and a status of safe, risky or undetermined. Risks are:
+
+- a yes or no heard before its condition
+- a number heard without its unit or qualifier
+- an action heard without its warning
+- a negation or reversal not yet heard
+
+Cut points, seconds, word-boundary cuts and the lag can be set under
+`[interruption_robustness]` in the config.
+
+This is a text simulation. It does not measure real barge-in, whether people
+actually interrupt at these points, or speech-recognition errors. Timing
+uses the same words-per-minute estimate as `spoken_duration`.
 
 ## Log format
 

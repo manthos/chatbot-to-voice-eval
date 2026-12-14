@@ -50,6 +50,7 @@ def test_report_shape_and_notice():
     report = run_messages(load_log(SAMPLE), RunConfig(), source="sample")
     assert report["notice"].startswith(NOTICE)
     assert [m["id"] for m in report["metrics"]] == [
+        "interruption_robustness",
         "markup",
         "numbers_dates_units",
         "rich_elements",
@@ -163,7 +164,7 @@ def test_judge_metrics_are_refused():
 
     reg = MetricRegistry()
     reg.register(J)
-    with pytest.raises(ConfigError, match="only rule metrics run"):
+    with pytest.raises(ConfigError, match="only rule and simulation metrics run"):
         select_metrics(RunConfig(enabled=("j",)), reg)
 
 

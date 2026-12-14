@@ -80,18 +80,47 @@ def strip_markup(text: str) -> str:
     return text
 
 
+def _blank(chars: list[str], start: int, end: int) -> None:
+    for i in range(start, end):
+        if chars[i] != "\n":
+            chars[i] = " "
+
+
+def mask_markup(text: str) -> str:
+    """`text` with markup replaced by spaces, keeping every offset (and newline) in place."""
+    for pattern in (_HTML, _EMOJI):
+        chars = list(text)
+        for m in pattern.finditer(text):
+            _blank(chars, m.start(), m.end())
+        text = "".join(chars)
+    for pattern, repl in _STRIP:
+        chars = list(text)
+        for m in pattern.finditer(text):
+            if repl == r"\1":  # keep the link text, blank the brackets and target
+                _blank(chars, m.start(), m.start(1))
+                _blank(chars, m.end(1), m.end())
+            else:
+                _blank(chars, m.start(), m.end())
+        text = "".join(chars)
+    return text
+
+
+def _token_words(tok: str) -> int:
+    if tok[0].isdigit():
+        return number_words(tok)
+    return scoring.SYMBOL_SPOKEN_WORDS.get(tok, 1)
+
+
+def spoken_units(text: str) -> list[tuple[int, int, int]]:
+    """(start, end, spoken words) of each spoken token, as offsets into `text`."""
+    return [
+        (m.start(), m.end(), _token_words(m.group())) for m in _TOKEN.finditer(mask_markup(text))
+    ]
+
+
 def spoken_words(text: str) -> int:
     """Estimated spoken words in `text`, ignoring markup."""
-    total = 0
-    for m in _TOKEN.finditer(strip_markup(text)):
-        tok = m.group()
-        if tok[0].isdigit():
-            total += number_words(tok)
-        elif tok in scoring.SYMBOL_SPOKEN_WORDS:
-            total += scoring.SYMBOL_SPOKEN_WORDS[tok]
-        else:
-            total += 1
-    return total
+    return sum(w for _, _, w in spoken_units(text))
 
 
 def sentences(text: str) -> list[tuple[int, int]]:

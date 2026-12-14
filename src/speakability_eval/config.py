@@ -9,8 +9,14 @@ words_per_minute = 150    # speaking rate used to estimate seconds
 max_turn_seconds = 20     # turns up to this long are not charged
 max_sentence_words = 30   # longer spoken sentences are flagged
 
+[interruption_robustness]
+cut_points = ["sentence", "clause", "list_item", "first_number", "conclusion", "seconds"]
+seconds = [2, 4, 6, 10]   # cut after this much estimated speech
+word_boundaries = false   # also cut after every word
+stop_lag_seconds = 0.8    # words still spoken after the interruption
+
 [metrics]
-enabled = ["markup", "structure"]   # default: every rule metric
+enabled = ["markup", "structure"]   # default: every rule and simulation metric
 
 [weights]                 # per-metric weight in the turn score, default 1.0
 markup = 2.0
@@ -37,6 +43,7 @@ class ConfigError(ValueError):
 _SECTIONS = {
     "run": {"max_share_flagged", "worst_turns"},
     "spoken_duration": {"words_per_minute", "max_turn_seconds", "max_sentence_words"},
+    "interruption_robustness": {"cut_points", "seconds", "word_boundaries", "stop_lag_seconds"},
     "metrics": {"enabled"},
     "weights": None,
     "thresholds": None,
@@ -45,7 +52,7 @@ _SECTIONS = {
 
 @dataclass(frozen=True)
 class RunConfig:
-    enabled: tuple[str, ...] | None = None  # None: every registered rule metric
+    enabled: tuple[str, ...] | None = None  # None: every registered rule and simulation metric
     weights: dict[str, float] = field(default_factory=dict)
     thresholds: dict[str, float] = field(default_factory=dict)
     max_share_flagged: float = scoring.DEFAULT_MAX_SHARE_FLAGGED
@@ -53,6 +60,10 @@ class RunConfig:
     words_per_minute: float = scoring.DEFAULT_WORDS_PER_MINUTE
     max_turn_seconds: float = scoring.DEFAULT_MAX_TURN_SECONDS
     max_sentence_words: int = scoring.DEFAULT_MAX_SENTENCE_WORDS
+    cut_points: tuple[str, ...] = scoring.DEFAULT_CUT_KINDS
+    cut_seconds: tuple[float, ...] = scoring.DEFAULT_CUT_SECONDS
+    word_boundaries: bool = scoring.DEFAULT_WORD_BOUNDARY_CUTS
+    stop_lag_seconds: float = scoring.DEFAULT_STOP_LAG_SECONDS
 
     def weight(self, metric_id: str) -> float:
         return self.weights.get(metric_id, scoring.DEFAULT_WEIGHT)
@@ -66,6 +77,15 @@ class RunConfig:
             "words_per_minute": self.words_per_minute,
             "max_turn_seconds": self.max_turn_seconds,
             "max_sentence_words": self.max_sentence_words,
+            "interruption_robustness": self._interruption(),
+        }
+
+    def _interruption(self) -> dict[str, Any]:
+        return {
+            "cut_points": list(self.cut_points),
+            "seconds": list(self.cut_seconds),
+            "word_boundaries": self.word_boundaries,
+            "stop_lag_seconds": self.stop_lag_seconds,
         }
 
     def as_dict(self) -> dict[str, Any]:
@@ -79,6 +99,7 @@ class RunConfig:
                 "max_turn_seconds": self.max_turn_seconds,
                 "max_sentence_words": self.max_sentence_words,
             },
+            "interruption_robustness": self._interruption(),
             "metrics": {"enabled": list(self.enabled) if self.enabled is not None else "all"},
             "weights": dict(self.weights),
             "thresholds": dict(self.thresholds),
@@ -132,6 +153,7 @@ def parse_config(data: dict[str, Any]) -> RunConfig:
         kwargs["max_sentence_words"] = _whole(
             speech["max_sentence_words"], "spoken_duration.max_sentence_words", 1
         )
+    kwargs.update(_parse_interruption(data.get("interruption_robustness", {})))
     enabled = data.get("metrics", {}).get("enabled")
     if enabled is not None:
         if not isinstance(enabled, list) or not all(isinstance(x, str) for x in enabled):
@@ -146,6 +168,36 @@ def parse_config(data: dict[str, Any]) -> RunConfig:
         k: _number(v, f"thresholds.{k}", 0, 1) for k, v in data.get("thresholds", {}).items()
     }
     return RunConfig(**kwargs)
+
+
+def _parse_interruption(sec: dict[str, Any]) -> dict[str, Any]:
+    where = "interruption_robustness"
+    out: dict[str, Any] = {}
+    if "cut_points" in sec:
+        kinds = sec["cut_points"]
+        if not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds):
+            raise ConfigError(f"{where}.cut_points: must be a list of names")
+        unknown = sorted(set(kinds) - set(scoring.CUT_KINDS))
+        if unknown:
+            raise ConfigError(
+                f"{where}.cut_points: unknown {', '.join(unknown)} "
+                f"(known: {', '.join(scoring.CUT_KINDS)})"
+            )
+        out["cut_points"] = tuple(dict.fromkeys(kinds))
+    if "seconds" in sec:
+        secs = sec["seconds"]
+        if not isinstance(secs, list):
+            raise ConfigError(f"{where}.seconds: must be a list of numbers")
+        out["cut_seconds"] = tuple(sorted({_number(x, f"{where}.seconds", 0.1, 600) for x in secs}))
+    if "word_boundaries" in sec:
+        if not isinstance(sec["word_boundaries"], bool):
+            raise ConfigError(f"{where}.word_boundaries: must be true or false")
+        out["word_boundaries"] = sec["word_boundaries"]
+    if "stop_lag_seconds" in sec:
+        out["stop_lag_seconds"] = _number(
+            sec["stop_lag_seconds"], f"{where}.stop_lag_seconds", 0, 10
+        )
+    return out
 
 
 def load_config(path: str | Path | None) -> RunConfig:

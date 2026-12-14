@@ -113,6 +113,32 @@ SYMBOL_SPOKEN_WORDS = {
 }
 MAX_SPOKEN_NUMBER_DIGITS = 12  # longer digit strings are counted one word per digit
 
+# interruption_robustness: a text simulation of a listener cutting the voice off. All values
+# below were chosen by inspection of synthetic answers, like everything else in this file;
+# none was measured on real barge-in, real listeners or speech recognition.
+CUT_KINDS = ("sentence", "clause", "list_item", "first_number", "conclusion", "seconds")
+DEFAULT_CUT_KINDS = CUT_KINDS
+DEFAULT_CUT_SECONDS = (2.0, 4.0, 6.0, 10.0)
+DEFAULT_WORD_BOUNDARY_CUTS = False  # a cut after every word: thorough but noisy
+# Words still spoken after the listener starts talking, before the voice stops. At 150 words
+# per minute 0.8 seconds is two words.
+DEFAULT_STOP_LAG_SECONDS = 0.8
+# Key-fact importance, used to weight coverage (share of key facts fully heard).
+FACT_IMPORTANCE_WEIGHTS = {"high": 3.0, "medium": 2.0, "low": 1.0}
+# A condition or warning in the same sentence as the answer or action, or at the start of
+# the next one, belongs to it (a risk when missed); one this many sentences later may or may
+# not (the cut is undetermined); anything further away is treated as unrelated.
+ASSOCIATION_UNDETERMINED_SENTENCES = 2
+# Each distinct risk (case and fact) is charged once, at its highest severity.
+RISK_PENALTIES = {"high": 0.3, "medium": 0.15, "low": 0.05}
+SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
+# The direct answer should start within this many seconds (about seven words); every second
+# later costs LATE_ANSWER_PENALTY_PER_SECOND. Time until it is fully heard is reported only.
+ANSWER_START_FREE_SECONDS = 3.0
+LATE_ANSWER_PENALTY_PER_SECOND = 0.05
+LATE_ANSWER_MAX_PENALTY = 0.4
+WORST_CUTS = 3
+
 # Run level.
 DEFAULT_WEIGHT = 1.0
 # A turn is flagged when any metric scores below its threshold; one URL, list, table or
@@ -124,6 +150,10 @@ LOWER_PERCENTILES = (10, 25)
 DURATION_PERCENTILES = (75, 90)
 
 DISCLAIMER = "Scores are diagnostic and not validated against human listeners."
+INTERRUPTION_NOTICE = (
+    "Text simulation: it does not measure real barge-in, whether people interrupt, or "
+    "speech-recognition errors."
+)
 
 
 def penalty_score(penalties: Iterable[float]) -> float:

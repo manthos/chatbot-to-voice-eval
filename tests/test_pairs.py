@@ -69,6 +69,29 @@ PAIRS = [
         + ", ".join(f"feature number {i}" for i in range(40))
         + ".",
     },
+    {
+        "name": "interruption_answer_first",
+        "own": "interruption_robustness",
+        "question": "How long does delivery take?",
+        "good": "About three business days. We pick the fastest carrier for your area.",
+        "bad": "Thanks for asking about delivery. We work with several carriers across the "
+        "country and always pick the fastest one for your area. Usually it takes about three "
+        "business days.",
+    },
+    {
+        "name": "interruption_condition_first",
+        "own": "interruption_robustness",
+        "question": "Can I return opened headphones?",
+        "good": "If they are unopened and you have the receipt, yes.",
+        "bad": "Yes, you can return them, as long as they are unopened and you have the receipt.",
+    },
+    {
+        "name": "interruption_warning_first",
+        "own": "interruption_robustness",
+        "question": "How do I reset my phone?",
+        "good": "Don't do this while it is updating. Hold the power button for ten seconds.",
+        "bad": "Hold the power button for ten seconds. Don't do this while it is updating.",
+    },
 ]
 
 

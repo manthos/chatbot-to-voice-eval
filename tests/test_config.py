@@ -30,6 +30,12 @@ def test_full_file(tmp_path):
         "words_per_minute": 180.0,
         "max_turn_seconds": 15.0,
         "max_sentence_words": 25,
+        "interruption_robustness": {
+            "cut_points": list(scoring.DEFAULT_CUT_KINDS),
+            "seconds": list(scoring.DEFAULT_CUT_SECONDS),
+            "word_boundaries": False,
+            "stop_lag_seconds": scoring.DEFAULT_STOP_LAG_SECONDS,
+        },
     }
     assert c.enabled == ("markup", "structure")
     assert c.weight("markup") == 2.0 and c.weight("structure") == 1.0

@@ -1,4 +1,4 @@
-"""Score a log with the rule metrics and assemble the report."""
+"""Score a log with the rule and simulation metrics and assemble the report."""
 
 from __future__ import annotations
 
@@ -11,29 +11,35 @@ from . import __version__
 from .aggregate import describe, describe_seconds
 from .config import ConfigError, RunConfig
 from .metrics.base import Metric
+from .metrics.builtin.interruption_robustness import summarize as summarize_interruption
 from .metrics.registry import MetricRegistry, default_registry
 from .schema import Message
 from .scoring import DISCLAIMER
 from .turns import build_turns
 
+INTERRUPTION = "interruption_robustness"
+
 EXCERPT_CHARS = 120
+RUNNABLE_KINDS = ("rule", "simulation")  # deterministic and offline; judges need a model
 
 
 def select_metrics(config: RunConfig, registry: MetricRegistry) -> list[Metric]:
     if config.enabled is None:
-        ids = [i for i in registry.ids() if registry.get(i).kind == "rule"]
+        ids = [i for i in registry.ids() if registry.get(i).kind in RUNNABLE_KINDS]
     else:
         ids = list(config.enabled)
     metrics: list[Metric] = []
     for mid in ids:
         if mid not in registry:
-            raise ConfigError(f"unknown metric {mid!r} (known rule metrics: {_rule_ids(registry)})")
+            raise ConfigError(f"unknown metric {mid!r} (known metrics: {_runnable_ids(registry)})")
         metric = registry.get(mid)
-        if metric.kind != "rule":
-            raise ConfigError(f"metric {mid!r} is a {metric.kind} metric; only rule metrics run")
+        if metric.kind not in RUNNABLE_KINDS:
+            raise ConfigError(
+                f"metric {mid!r} is a {metric.kind} metric; only rule and simulation metrics run"
+            )
         metrics.append(metric)
     if not metrics:
-        raise ConfigError("no rule metrics to run")
+        raise ConfigError("no metrics to run")
     for section, table in (("weights", config.weights), ("thresholds", config.thresholds)):
         for mid in table:
             if mid not in ids:
@@ -43,8 +49,8 @@ def select_metrics(config: RunConfig, registry: MetricRegistry) -> list[Metric]:
     return metrics
 
 
-def _rule_ids(registry: MetricRegistry) -> str:
-    return ", ".join(i for i in registry.ids() if registry.get(i).kind == "rule")
+def _runnable_ids(registry: MetricRegistry) -> str:
+    return ", ".join(i for i in registry.ids() if registry.get(i).kind in RUNNABLE_KINDS)
 
 
 def _excerpt(text: str) -> str:
@@ -128,6 +134,10 @@ def run_messages(
         if "spoken_duration" in t["metrics"]
     ]
 
+    interruption = [
+        t["metrics"][INTERRUPTION]["details"] for t in turns_out if INTERRUPTION in t["metrics"]
+    ]
+
     passed = flagged_share <= config.max_share_flagged
     fail_reasons = []
     if not passed:
@@ -180,6 +190,7 @@ def run_messages(
             "per_metric": per_metric,
             "turn_scores": describe([t["score"] for t in scored]),
             "spoken_seconds": describe_seconds(seconds),
+            "interruption": summarize_interruption(interruption) if interruption else None,
         },
         "worst_turns": worst_out,
         "suggested_voice_prompt": addendum,
@@ -190,6 +201,7 @@ def run_messages(
 def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
     s = report["summary"]
     o = s["turn_scores"]
+    w = max([22, *(len(mid) + 2 for mid in s["per_metric"])])
     out = [
         f"speakeval run: {report['input']}",
         f"{s['scored_turns']} assistant turns in {s['conversations']} conversation(s), "
@@ -200,14 +212,14 @@ def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
         f"allowed {s['max_share_flagged']:.0%}  "
         "(a turn is flagged when any metric is below its threshold)",
         "",
-        f"{'metric':<22}{'flagged':>9}{'share':>7}{'median':>8}{'p25':>7}{'p10':>7}",
+        f"{'metric':<{w}}{'flagged':>9}{'share':>7}{'median':>8}{'p25':>7}{'p10':>7}",
     ]
     for mid, m in s["per_metric"].items():
         if m["n"] == 0:
-            out.append(f"{mid:<22}  (never applied)")
+            out.append(f"{mid:<{w}}  (never applied)")
             continue
         out.append(
-            f"{mid:<22}{m['flagged']:>5}/{m['n']:<3}{m['share_flagged']:>7.0%}"
+            f"{mid:<{w}}{m['flagged']:>5}/{m['n']:<3}{m['share_flagged']:>7.0%}"
             f"{m['median']:>8.2f}{m['p25']:>7.2f}{m['p10']:>7.2f}"
         )
     out += [
@@ -221,6 +233,7 @@ def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
             f"Spoken seconds (estimate)  median {d['median']:.1f}  p75 {d['p75']:.1f}  "
             f"p90 {d['p90']:.1f}  max {d['max']:.1f}  total {d['total']:.0f}"
         )
+    out += _interruption_lines(s.get("interruption"))
     if report["worst_turns"]:
         out += ["", "Worst turns (lowest metric score first)"]
         for w in report["worst_turns"]:
@@ -234,3 +247,43 @@ def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
         out += [f"  - {x['line']}" for x in report["suggested_voice_prompt"][:top_fixes]]
     out += ["", "PASS" if s["passed"] else "FAIL: " + "; ".join(s["fail_reasons"])]
     return "\n".join(out)
+
+
+def _interruption_lines(ir: dict[str, Any] | None) -> list[str]:
+    if not ir or not ir.get("turns"):
+        return []
+    n = ir["turns"]
+    da = ir["direct_answer"]
+    out = [
+        "",
+        "Interruption robustness (key facts first)",
+        "  " + ir["notice"],
+        f"  direct answer found {da['found']['turns']}/{n} ({da['found']['share']:.0%}), "
+        f"not identified {da['not_identified']['turns']} ({da['not_identified']['share']:.0%}), "
+        f"not expected {da['not_expected']['turns']} ({da['not_expected']['share']:.0%})",
+    ]
+    sa = ir["seconds_to_answer"]
+    if sa["n"]:
+        out.append(
+            f"  seconds until the answer is heard  median {sa['median']:.1f}  "
+            f"p75 {sa['p75']:.1f}  p90 {sa['p90']:.1f}  max {sa['max']:.1f}"
+        )
+    cov = [
+        f"{k}s {d['median']:.2f}/{d['p25']:.2f}/{d['p10']:.2f}"
+        for k, d in ir["coverage_at_seconds"].items()
+        if d["n"]
+    ]
+    if cov:
+        out.append("  key-fact coverage at (median/p25/p10)  " + "  ".join(cov))
+    c = ir["cuts"]
+    out.append(
+        f"  cuts {c['total']}: risky {c['risky']['cuts']} ({c['risky']['share']:.0%}), "
+        f"undetermined {c['undetermined']['cuts']} ({c['undetermined']['share']:.0%}), "
+        f"safe {c['safe']['cuts']} ({c['safe']['share']:.0%})"
+    )
+    t = ir["turns_with_risky_cut"]
+    out.append(
+        "  turns with a risky cut  "
+        + "  ".join(f"{sev} {t[sev]['turns']}/{n} ({t[sev]['share']:.0%})" for sev in t)
+    )
+    return out
