@@ -123,7 +123,8 @@ The whole before and after experiment on real answers is in `docs/before-after-d
 - `examples/support/`: the demo scenario: `system.txt` (a plain text-chat support agent),
   `knowledge.txt` (one invented knowledge base), `dev.jsonl` and `heldout.jsonl` (30 questions
   each, in the `export-replay` format)
-- `README.md`: the short introduction for a first-time visitor (what it does, install, a quickstart
+- `README.md`: the short introduction for a first-time visitor (what it does, why check before adding voice (a table of four problems when text is spoken),
+  install, a quickstart
   on `examples/` that needs no model, the metrics table, the chart, the demo finding, credits);
   `docs/details.md` is the long reference that used to be the README (judges, Ollama, replay,
   compare, guard). Keep every README command runnable offline on `examples/`

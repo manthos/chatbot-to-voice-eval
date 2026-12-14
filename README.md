@@ -3,14 +3,26 @@
 An offline command-line tool that scores saved chatbot or text-agent answers for
 speakability, so you can see what would go wrong before the agent becomes a voice agent.
 You give it a log of conversations; you get per-turn scores, a report and a suggested
-voice-prompt addendum. It can also compare a log before and after a change to the agent, and
-check that the facts survived the change.
+voice-prompt addendum.
 
 It does no audio work and never calls your live agent. It makes no network call unless you
 ask for a model (`--judge`, `replay`, `guard-check` without `--rules-only`), and then only to a
 local one unless you also pass `--allow-remote`.
 
 **Scores are diagnostic and not validated against human listeners.**
+
+## Why check before adding voice
+
+You have a text agent that works, and now you want it to talk. Adding speech on top is often not enough: text written to be read can sound unnatural and can be misunderstood when heard.
+
+| Fine on screen | The problem when spoken |
+|---|---|
+| "**Steps:** 1. Unplug the router. … See https://example.com/help/reset?id=8841" | Markup, list numbers and the link may be read out as symbols, or silently dropped |
+| "Yes, you can return it, but only if it is unopened." | A listener who interrupts after "Yes, you can" misses the condition |
+| "Your appointment is on 05/01/2026 at 14:30." | May 1 or January 5? The voice has to pick one |
+| Half a minute of detail in reply to a simple question | A listener cannot skim |
+
+Run this tool on your saved answers for a first look at how ready they are for voice: which answers to worry about, why, and which lines to try adding to your system prompt. Then compare before and after, including whether facts changed along the way. It is a starting point, not a replacement for testing with real voice and real listeners. Today it reads its own JSONL format only.
 
 ## Install
 
