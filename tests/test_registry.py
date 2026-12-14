@@ -60,13 +60,15 @@ def test_score_range():
         MetricResult(score=1.5)
 
 
-def test_builtins_are_the_rule_and_simulation_metrics():
+def test_builtins_are_the_rule_simulation_and_judge_metrics():
     reg = default_registry()
     assert reg.ids() == [
+        "conciseness_judge",
         "interruption_robustness",
         "markup",
         "numbers_dates_units",
         "rich_elements",
+        "speakability_judge",
         "spoken_duration",
         "structure",
         "urls_and_codes",
@@ -74,6 +76,7 @@ def test_builtins_are_the_rule_and_simulation_metrics():
     ]
     kinds = {i: reg.get(i).kind for i in reg.ids()}
     assert kinds.pop("interruption_robustness") == "simulation"
+    assert kinds.pop("conciseness_judge") == kinds.pop("speakability_judge") == "judge"
     assert set(kinds.values()) == {"rule"}
 
 

@@ -3,6 +3,7 @@
 [run]
 max_share_flagged = 0.25  # the run fails when more turns than this are flagged
 worst_turns = 5
+judges_decide_exit = false  # true: the exit code uses the flagged share with judges
 
 [spoken_duration]
 words_per_minute = 150    # speaking rate used to estimate seconds
@@ -17,22 +18,28 @@ stop_lag_seconds = 0.8    # words still spoken after the interruption
 
 [llm]                     # only used by `speakeval run --judge`
 base_url = "http://localhost:11434/v1"   # any OpenAI-compatible chat endpoint
-model = "qwen3:4b"
+model = "qwen3:4b-instruct"   # a non-thinking model; plain qwen3:4b always thinks
 api_key_env = "MY_API_KEY"   # NAME of an environment variable holding the key; default none
 reasoning_effort = "none"    # none, minimal, low, medium, high, or "" to omit the parameter
 timeout_seconds = 120
 retries = 2               # extra attempts after the first
 max_calls = 200           # requests per run, retries included; cache hits are free
 cache_dir = ".speakeval-cache"   # git-ignored; "" turns the cache off
+context_tokens = 4096     # the server's context window (Ollama num_ctx); sizes judge calls
+
+[judge]                   # only used by `speakeval run --judge`
+max_turns = 100           # judge at most this many turns (default: all), chosen by seed
+seed = 20260101
 
 [metrics]
-enabled = ["markup", "structure"]   # default: every rule and simulation metric
+enabled = ["markup", "structure"]   # default: every rule and simulation metric; with --judge
+                                    # also conciseness_judge and speakability_judge
 
 [weights]                 # per-metric weight in the turn score, default 1.0
 markup = 2.0
 
 [thresholds]              # a turn with this metric below it is flagged
-urls_and_codes = 0.4      # default 0.75
+urls_and_codes = 0.4      # default 0.75 (conciseness_judge: 0.5, so only rating 1 flags)
 """
 
 from __future__ import annotations
@@ -52,7 +59,8 @@ class ConfigError(ValueError):
 
 
 _SECTIONS = {
-    "run": {"max_share_flagged", "worst_turns"},
+    "run": {"max_share_flagged", "worst_turns", "judges_decide_exit"},
+    "judge": {"max_turns", "seed"},
     "spoken_duration": {"words_per_minute", "max_turn_seconds", "max_sentence_words"},
     "interruption_robustness": {"cut_points", "seconds", "word_boundaries", "stop_lag_seconds"},
     "llm": {
@@ -64,6 +72,7 @@ _SECTIONS = {
         "retries",
         "max_calls",
         "cache_dir",
+        "context_tokens",
     },
     "metrics": {"enabled"},
     "weights": None,
@@ -86,12 +95,16 @@ class RunConfig:
     word_boundaries: bool = scoring.DEFAULT_WORD_BOUNDARY_CUTS
     stop_lag_seconds: float = scoring.DEFAULT_STOP_LAG_SECONDS
     llm: LLMConfig = field(default_factory=LLMConfig)
+    judges_decide_exit: bool = scoring.DEFAULT_JUDGES_DECIDE_EXIT
+    judge_max_turns: int | None = scoring.DEFAULT_JUDGE_MAX_TURNS  # None: judge every turn
+    judge_seed: int = scoring.DEFAULT_JUDGE_SEED
 
     def weight(self, metric_id: str) -> float:
         return self.weights.get(metric_id, scoring.DEFAULT_WEIGHT)
 
     def threshold(self, metric_id: str) -> float:
-        return self.thresholds.get(metric_id, scoring.DEFAULT_METRIC_THRESHOLD)
+        default = scoring.METRIC_THRESHOLDS.get(metric_id, scoring.DEFAULT_METRIC_THRESHOLD)
+        return self.thresholds.get(metric_id, default)
 
     def metric_settings(self) -> dict[str, Any]:
         """Settings handed to every metric as `Context.config`."""
@@ -115,7 +128,9 @@ class RunConfig:
             "run": {
                 "max_share_flagged": self.max_share_flagged,
                 "worst_turns": self.worst_turns,
+                "judges_decide_exit": self.judges_decide_exit,
             },
+            "judge": {"max_turns": self.judge_max_turns, "seed": self.judge_seed},
             "spoken_duration": {
                 "words_per_minute": self.words_per_minute,
                 "max_turn_seconds": self.max_turn_seconds,
@@ -163,6 +178,15 @@ def parse_config(data: dict[str, Any]) -> RunConfig:
         )
     if "worst_turns" in run:
         kwargs["worst_turns"] = _whole(run["worst_turns"], "run.worst_turns", 0)
+    if "judges_decide_exit" in run:
+        if not isinstance(run["judges_decide_exit"], bool):
+            raise ConfigError("run.judges_decide_exit: must be true or false")
+        kwargs["judges_decide_exit"] = run["judges_decide_exit"]
+    judge = data.get("judge", {})
+    if "max_turns" in judge:
+        kwargs["judge_max_turns"] = _whole(judge["max_turns"], "judge.max_turns", 1)
+    if "seed" in judge:
+        kwargs["judge_seed"] = _whole(judge["seed"], "judge.seed", 0)
     speech = data.get("spoken_duration", {})
     if "words_per_minute" in speech:
         kwargs["words_per_minute"] = _number(
@@ -264,6 +288,8 @@ def _parse_llm(sec: dict[str, Any]) -> LLMConfig:
         kwargs["max_calls"] = _whole(sec["max_calls"], f"{where}.max_calls", 0)
     if "cache_dir" in sec:
         kwargs["cache_dir"] = _text(sec["cache_dir"], f"{where}.cache_dir", allow_empty=True)
+    if "context_tokens" in sec:
+        kwargs["context_tokens"] = _whole(sec["context_tokens"], f"{where}.context_tokens", 512)
     return LLMConfig(**kwargs)
 
 

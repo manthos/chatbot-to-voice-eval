@@ -9,7 +9,6 @@ import sys
 from . import __version__
 from .config import ConfigError, load_config
 from .llm import LLMError, make_client
-from .metrics.builtin._wrong_takeaway import WrongTakeawayJudge
 from .runner import format_summary, run_messages
 from .schema import LogValidationError, group_conversations, load_log
 
@@ -34,10 +33,8 @@ def _run(args: argparse.Namespace) -> int:
     try:
         messages = load_log(args.log)
         config = load_config(args.config)
-        judge = None
-        if args.judge:
-            judge = WrongTakeawayJudge(make_client(config.llm, allow_remote=args.allow_remote))
-        report = run_messages(messages, config, source=args.log, judge=judge)
+        client = make_client(config.llm, allow_remote=args.allow_remote) if args.judge else None
+        report = run_messages(messages, config, source=args.log, client=client)
     except LogValidationError as exc:
         print(f"{args.log}: {exc}", file=sys.stderr)
         return 2
@@ -79,7 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser(
         "run",
         help="score a log with the rule and simulation metrics",
-        description="Exit 0 on pass, 1 when below threshold, 2 on bad input.",
+        description="Exit 0 on pass, 1 when below threshold, 2 on bad input. The flagged share "
+        "without judges decides unless run.judges_decide_exit is set in the config.",
     )
     r.add_argument("log")
     r.add_argument("--config", help="TOML file selecting metrics, weights and thresholds")
@@ -87,7 +85,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--judge",
         action="store_true",
-        help="ask a language model about cuts the rules left undetermined (off by default; "
+        help="also use a language model: the judge metrics (conciseness_judge, "
+        "speakability_judge) and the wrong-takeaway check on undetermined cuts (off by default; "
         "endpoint and model come from [llm] in the config, default a local Ollama server)",
     )
     r.add_argument(

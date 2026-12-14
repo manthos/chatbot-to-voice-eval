@@ -145,7 +145,9 @@ WORST_CUTS = 3
 # cuts the rules left undetermined; its severity is charged like any other risk.
 JUDGE_CASE = "wrong_takeaway"
 DEFAULT_LLM_BASE_URL = "http://localhost:11434/v1"  # a local Ollama server
-DEFAULT_LLM_MODEL = "qwen3:4b"
+# `qwen3:4b` always thinks, which wastes tokens and, with a small output limit, can leave an
+# empty reply; the instruct variant does not think.
+DEFAULT_LLM_MODEL = "qwen3:4b-instruct"
 DEFAULT_LLM_REASONING_EFFORT = "none"
 LLM_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")  # "" sends none at all
 LLM_TEMPERATURE = 0
@@ -153,6 +155,19 @@ DEFAULT_LLM_TIMEOUT_SECONDS = 120.0  # a local model may need to load first
 DEFAULT_LLM_RETRIES = 2  # extra attempts after the first, for network errors, 429 and 5xx
 DEFAULT_LLM_MAX_CALLS = 200  # requests sent per run, retries included; cache hits are free
 DEFAULT_LLM_CACHE_DIR = ".speakeval-cache"  # git-ignored; "" turns the cache off
+# The model's context window as configured on the server. Ollama's default is 4096 tokens
+# (raise it with `PARAMETER num_ctx` in a Modelfile and set `llm.context_tokens` to match).
+DEFAULT_LLM_CONTEXT_TOKENS = 4096
+# Truncation check, from the prompt token count the server reports: a prompt using this share
+# of the window was cut or leaves no room for the reply; a count below this share of the
+# estimate means the server saw less text than was sent (estimate only above the minimum).
+TRUNCATION_FILL_RATIO = 0.95
+TRUNCATION_SHORT_RATIO = 0.6
+TRUNCATION_MIN_ESTIMATE_TOKENS = 256
+CHARS_PER_TOKEN = 4.0  # typical for English prose; used only to estimate a prompt's tokens
+# Batch sizing is deliberately pessimistic (more tokens per character than real text has) so
+# that a batch estimated to fit does fit.
+BUDGET_CHARS_PER_TOKEN = 3.5
 LLM_RETRY_BACKOFF_SECONDS = 0.5  # doubled after each failed attempt
 LLM_MAX_CONSECUTIVE_FAILURES = 3  # then the endpoint counts as down for the rest of the run
 JUDGE_REASON_CHARS = 240
@@ -162,12 +177,34 @@ REDACT_DIGITS_MIN = 9  # a bare digit run this long is an identifier
 REDACT_PHONE_MIN_DIGITS = 7
 REDACT_PHONE_MAX_DIGITS = 15
 
+# Conversation judges (`run --judge`): conciseness_judge and speakability_judge use the vendored
+# prompts unchanged, one conversation per call, split when it does not fit the context window.
+CONCISENESS_JUDGE = "conciseness_judge"
+SPEAKABILITY_JUDGE = "speakability_judge"
+# Speakability rating 0 (any violation) or 1. Conciseness rating 1, 2, 3 (null: no assistant
+# content, left unscored). The maps are the whole conversion to a 0..1 score.
+SPEAKABILITY_RATING_SCORES = {0: 0.0, 1: 1.0}
+CONCISENESS_RATING_SCORES = {1: 0.0, 2: 0.5, 3: 1.0}
+# Conciseness is flagged below 0.5, so only rating 1 flags; rating 2 is "adequate".
+CONCISENESS_JUDGE_THRESHOLD = 0.5
+METRIC_THRESHOLDS = {CONCISENESS_JUDGE: CONCISENESS_JUDGE_THRESHOLD}
+JUDGE_EXPLANATION_CHARS = 600
+# Room kept for the reply when sizing a call: tokens per turn rated, plus a fixed part.
+JUDGE_REPLY_TOKENS_PER_TURN = {CONCISENESS_JUDGE: 160, SPEAKABILITY_JUDGE: 100}
+JUDGE_REPLY_TOKENS_BASE = 60
+# Sampling: at most this many turns are judged (None: all); the seed makes the choice repeat.
+DEFAULT_JUDGE_MAX_TURNS: int | None = None
+DEFAULT_JUDGE_SEED = 20260101
+
 # Run level.
 DEFAULT_WEIGHT = 1.0
 # A turn is flagged when any metric scores below its threshold; one URL, list, table or
 # code fence is enough.
 DEFAULT_METRIC_THRESHOLD = 0.75
 DEFAULT_MAX_SHARE_FLAGGED = 0.25  # the run fails when more turns than this are flagged
+# Which flagged share decides the exit code: the one without judges is deterministic and
+# comparable across runs; judges can be made to decide in the config.
+DEFAULT_JUDGES_DECIDE_EXIT = False
 DEFAULT_WORST_TURNS = 5
 LOWER_PERCENTILES = (10, 25)
 DURATION_PERCENTILES = (75, 90)

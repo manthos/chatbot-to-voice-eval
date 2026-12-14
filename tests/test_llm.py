@@ -100,9 +100,9 @@ def test_bad_base_urls_are_refused(url):
         endpoint_type(url)
 
 
-def test_defaults_are_a_local_ollama_with_qwen():
+def test_defaults_are_a_local_ollama_with_a_non_thinking_qwen():
     c = LLMConfig()
-    assert (c.base_url, c.model) == ("http://localhost:11434/v1", "qwen3:4b")
+    assert (c.base_url, c.model) == ("http://localhost:11434/v1", "qwen3:4b-instruct")
     assert c.reasoning_effort == "none" and c.api_key_env is None
 
 
@@ -115,7 +115,7 @@ def test_remote_endpoint_needs_allow_remote(tmp_path):
 
 def test_local_endpoint_needs_no_flag(tmp_path):
     c, _ = client(tmp_path)
-    assert c.endpoint_type == "local" and c.model == "qwen3:4b"
+    assert c.endpoint_type == "local" and c.model == "qwen3:4b-instruct"
 
 
 # --- API key ------------------------------------------------------------------------------
@@ -190,7 +190,7 @@ def test_request_shape_defaults(tmp_path):
     (req,) = t.requests
     assert req.url == "http://localhost:11434/v1/chat/completions"
     body = t.bodies[0]
-    assert body["model"] == "qwen3:4b"
+    assert body["model"] == "qwen3:4b-instruct"
     assert body["temperature"] == 0
     assert body["reasoning_effort"] == "none"
     assert body["messages"] == MESSAGES

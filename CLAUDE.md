@@ -30,14 +30,16 @@ uv run speakeval validate FILE.jsonl     # validate a log (built)
 uv run speakeval run FILE.jsonl          # score a log with rule and simulation metrics (built)
 uv run speakeval run FILE.jsonl --config run.toml --out reports/run.json
                                          # exit 0 pass, 1 below threshold, 2 bad input
-uv run speakeval run FILE.jsonl --judge  # also ask a model about undetermined cuts (local
-                                         # Ollama by default); --allow-remote for other hosts
+uv run speakeval run FILE.jsonl --judge  # also use a model: conciseness_judge, speakability_judge
+                                         # and undetermined cuts (local Ollama by default);
+                                         # --allow-remote for other hosts
 uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
 ```
 
 ## File map
 - `src/speakability_eval/schema.py`: JSONL schema, validation, line-numbered errors
-- `src/speakability_eval/templates.py`: loads and renders the vendored prompts
+- `src/speakability_eval/templates.py`: loads and renders the vendored prompts (`text_turn`
+  turns a scored turn into the prompt's layout, keeping its turn id)
 - `src/speakability_eval/vendor/judge_prompts.yaml`: vendored upstream prompts (unchanged)
 - `src/speakability_eval/metrics/base.py`: Metric, Turn, Context, MetricResult, Span
 - `src/speakability_eval/metrics/registry.py`: registry, directory and entry-point loading
@@ -46,9 +48,12 @@ uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
   and the simulation metric `interruption_robustness`; `_common.py` holds the shared finding
   collector and `RuleMetric` base; `_key_facts.py` holds the key-fact extractor interface and
   its rule implementation; `_wrong_takeaway.py` holds the wrong-takeaway judge (prompt, verdict
-  parsing, per-prefix memo, run counts)
+  parsing, per-prefix memo, run counts); `_conversation_judge.py` holds the base class and
+  sampling for the two conversation judges, which are `conciseness_judge` and
+  `speakability_judge` (kind `judge`)
 - `src/speakability_eval/llm.py`: the one client for OpenAI-compatible chat endpoints (config,
-  local/remote check, redaction, retries, call cap, disk cache, tolerant JSON parsing)
+  local/remote check, redaction, retries, call cap, disk cache, tolerant JSON parsing, failure
+  reasons, prompt-token check)
 - `src/speakability_eval/scoring.py`: every scoring constant and run default, in one place
 - `src/speakability_eval/turns.py`: merges assistant messages into turns, attaches user context
 - `src/speakability_eval/config.py`: optional TOML config for `run`
@@ -58,7 +63,10 @@ uv run speakeval compare RUN_A RUN_B     # compare two runs (not built)
 - `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests
   (each rule metric has its own file, with false-positive traps and evidence-offset checks);
   the dummy metric lives only here. `test_llm.py` drives the real client with a scripted
-  transport, `test_judge.py` the judge with `fakes.FakeClient`; `conftest.py` blocks sockets
+  transport, `test_llm_diagnostics.py` failure reasons, reasoning tags and the truncation check,
+  `test_judge.py` the wrong-takeaway judge with `fakes.FakeClient`,
+  `test_conversation_judges.py` the two conversation judges with `fakes.ScriptedJudgeClient`
+  (and the real client over a scripted transport); `conftest.py` blocks sockets
 - `examples/sample.jsonl`: synthetic log
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
 - `THIRD_PARTY_NOTICES`, `LICENSE`
@@ -92,8 +100,8 @@ Built-in metrics, status:
 - numbers_dates_units: built (rule)
 - spoken_duration: built (rule)
 - interruption_robustness: built (simulation; rules only unless `run --judge`, see below)
-- conciseness_judge: not built
-- speakability_judge: not built
+- conciseness_judge: built (judge; only with `run --judge`, see "Conversation judges")
+- speakability_judge: built (judge; only with `run --judge`)
 
 Rule metrics and `interruption_robustness` apply to assistant turns with text only
 (`rich_elements` also to element-only turns). Evidence spans are character offsets into the merged turn text. Findings in
@@ -110,28 +118,44 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   that the answer says to note down are charged at 30% and flagged `*_requested` or
   `*_note_down`.
 - Flagged turn: any applicable metric scores under its threshold (default 0.75, i.e. one URL,
-  list, table, code fence or date). This is the headline. The turn score (weighted mean of
-  metric scores, default weight 1) is secondary detail only and never flags or passes a turn.
-- Pass or fail depends only on the flagged share: the run passes when it is at most
-  `max_share_flagged` (0.25). There is no median condition and no turn-level threshold.
-- Report: flagged turns and share, per-metric flagged count and share (plus median, p25, p10),
+  list, table, code fence or date; `conciseness_judge` 0.5, so only its rating 1 flags). This
+  is the headline. The turn score (weighted mean of metric scores as returned in this run,
+  default weight 1) is secondary detail only and never flags or passes a turn.
+- Two flagged shares. Without judges (`summary.flagged_turns`, `flagged_share`; per turn
+  `flagged`, `flagged_metrics`, `flag_reasons`): only rule and simulation metrics, with
+  `interruption_robustness` read at its rules-only score (`details.score_without_judge`), so
+  the share is deterministic and comparable across runs. With judges (`summary.with_judges`,
+  null without `--judge`; per turn `flagged_with_judges`, `judge_flagged_metrics`,
+  `judge_flag_reasons`): the judge metrics and the wrong-takeaway verdicts added on top. A judge
+  can only add flags, so this share is never lower. A turn a judge did not score cannot be
+  flagged by it; `judge_unscored` says why.
+- Pass or fail depends only on one flagged share: the run passes when it is at most
+  `max_share_flagged` (0.25). The share without judges decides, unless the config sets
+  `run.judges_decide_exit = true` (then the share with judges; `summary.decided_by` says which).
+  There is no median condition and no turn-level threshold.
+- Report: flagged turns and share (both), per-metric flagged count and share (plus median, p25,
+  p10; judge metrics also `unscored`),
   the turn-score distribution, the spoken-seconds distribution (median, p75, p90, max, total),
   the worst turns and the de-duplicated voice-prompt lines (`suggested_fix`, most frequent
-  first). Worst turns are flagged turns ranked by lowest metric score, then by number of
-  metrics flagged, then by turn score.
-- Config (TOML, all optional): `[run]` `max_share_flagged`, `worst_turns`; `[metrics]`
+  first). Worst turns are flagged turns (with judges, when they ran) ranked by lowest metric
+  score, then by number of metrics flagged, then by turn score.
+- Config (TOML, all optional): `[run]` `max_share_flagged`, `worst_turns`, `judges_decide_exit`
+  (false); `[judge]` `max_turns` (default all), `seed` (`scoring.DEFAULT_JUDGE_SEED`); `[metrics]`
   `enabled`; `[weights]` and `[thresholds]` keyed by metric id; `[spoken_duration]`
   `words_per_minute` (150), `max_turn_seconds` (20, free allowance), `max_sentence_words`
   (30). Unknown keys and ids are errors, so the old `turn_threshold` and `max_share_below`
   keys are rejected. `[interruption_robustness]` `cut_points`, `seconds`, `word_boundaries`,
   `stop_lag_seconds`. `[llm]` (used only by `--judge`): `base_url` (default
-  `http://localhost:11434/v1`), `model` (`qwen3:4b`), `api_key_env` (the NAME of an environment
+  `http://localhost:11434/v1`), `model` (`qwen3:4b-instruct`), `api_key_env` (the NAME of an environment
   variable; a value that is not a valid variable name is rejected; default none), `reasoning_effort` (`none`; also
   minimal, low, medium, high, or `""` to omit), `timeout_seconds` (120), `retries` (2),
-  `max_calls` (200), `cache_dir` (`.speakeval-cache`, `""` turns it off). Rule and simulation
-  metrics run by default; judge metric ids are refused.
+  `max_calls` (200), `cache_dir` (`.speakeval-cache`, `""` turns it off), `context_tokens`
+  (4096; the server's context window, see "Ollama context size"). Rule and simulation metrics
+  run by default; with `--judge` the two judge metrics do too. Judge metric ids in
+  `metrics.enabled` without `--judge` are an error (exit 2).
 - Exit codes for `run`: 0 pass, 1 below threshold, 2 bad input (log, config, unreadable file,
-  no assistant turns). `validate` still exits 1 on an invalid log.
+  no assistant turns, or with `--judge` no turn scored at all because every metric was a judge
+  and all were unscored). `validate` still exits 1 on an invalid log.
 - Every report (console and JSON) says: "Scores are diagnostic and not validated against
   human listeners."
 - `list` and `table` entries in `elements` are not scored by `rich_elements`; `structure`
@@ -197,7 +221,8 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
 
 ## LLM client and wrong-takeaway judge (`run --judge`)
 - Off by default: without `--judge` no client is built and nothing leaves the machine.
-  `--judge` needs `interruption_robustness` enabled (exit 2 otherwise).
+  `--judge` needs at least one of `interruption_robustness`, `conciseness_judge` and
+  `speakability_judge` enabled (exit 2 otherwise).
 - Client (`llm.py`): POST `{base_url}/chat/completions` with temperature 0 and
   `reasoning_effort` (default `none`). A host that is not loopback (`localhost`, `127.0.0.0/8`,
   `::1`) is "remote": it needs `--allow-remote`, and every message is redacted before sending
@@ -210,10 +235,26 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   (0.5 s first); other 4xx are not retried, bad JSON is not retried. After 3 failed calls in a
   row the endpoint counts as down for the run. `max_calls` caps requests sent, retries
   included; cache hits do not count.
-- Replies may carry thinking blocks (`<think>`, also a lone closing tag), code fences or
-  chatter; the last JSON object in the reply is used. Only replies that parse and validate
-  are cached. The cache is one file per request hash (model, endpoint, effort, redacted
-  messages); it holds replies, which can quote the answers, so keep it private.
+- Replies may carry thinking blocks (`<think>`, also a closing tag with no opening one, which
+  hides everything before it; if that leaves no JSON the text before it is searched too), code
+  fences or chatter; the last JSON object (or array of objects, for the conversation judges; a
+  lone object counts as an array of one) in the reply is used. Only replies that parse and
+  validate are cached. The cache is one file per request hash (model, endpoint, effort,
+  redacted messages); it holds replies and the server's prompt token count, and the replies can
+  quote the answers, so keep it private.
+- Why calls failed: `LLMStats.failure_reasons` counts each failed call once, by its final
+  reason: `timeout`, `connection_error`, `http_<status>`, `parse_error` (no JSON, or not the
+  expected shape), `empty_reply`, `bad_response` (not a chat-completions body),
+  `prompt_truncated`, `over_cap`, `endpoint_down`. The counts add up to `failures`. They are in
+  `report["judge"]["failure_reasons"]` and on the console.
+- Prompt size: the client reads `usage.prompt_tokens`. A caller may pass `check_tokens`;
+  `llm.check_prompt_tokens` raises `LLMTruncatedError` (reason `prompt_truncated`) when the count
+  is at least 95% of `context_tokens` (the window is full: the server cut the prompt or left no
+  room for the reply), or below 60% of the characters/4 estimate for prompts of 256+ estimated
+  tokens (the server saw less than was sent). Such a reply is never cached, and a cached reply
+  whose stored count fails the check is asked for again. A reply with no `usage` cannot be
+  checked: it is counted (`usage_unreported`) and warned about. Heuristic: a prompt cut slightly
+  under the window is not detected, so set `context_tokens` to the server's real value.
 - Judge (`_wrong_takeaway.py`): only for cuts the rules left undetermined (never risky or
   safe ones). The model gets JSON with `question`, `heard` (the prefix) and `full_answer`, and
   returns `misleading` (bool), `severity` (high, medium, low) and a one-line `reason`. The
@@ -230,6 +271,77 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   cut has a `judge` entry in its details; each turn's details carry the per-turn counts.
   The console prints the same and says when the endpoint went down or the cap was hit.
   Failures never change the exit code. The notice says verdicts are not validated.
+  `failure_reasons`, `usage_unreported`, `context_tokens`, `wrong_takeaway` (whether cuts were
+  asked), `conversation_judges`, `sampling` and `warnings` are added by the conversation judges.
+
+## Conversation judges (`conciseness_judge`, `speakability_judge`)
+- Kind `judge`, built on `_conversation_judge.ConversationJudgeMetric`. They run only with
+  `run --judge`, through the same client, cache and `max_calls` cap as the wrong-takeaway judge
+  (the cap is shared; the conversation judges ask first). Unbound (as the registry holds them)
+  they apply to nothing.
+- Prompts: the vendored `conciseness` and `speakability` templates, text unchanged, filled by
+  `templates.render_*` with plain text turns. Turn ids are the report's own turn ids, so a
+  reply matches back by id. Conciseness shows each turn's user text and answer; speakability
+  only the answer. No tool entries, interruption tags (`No interruptions in this data.`) or
+  language guidance.
+- Calls: one conversation per call. A conversation that does not fit is split into consecutive
+  turns (ids keep their numbers). Fit is a pessimistic estimate (3.5 characters per token,
+  plus reply room of 60 + 160 tokens per turn for conciseness, 100 for speakability) against
+  95% of `llm.context_tokens` (4096). A single turn that cannot fit is not sent (`too_long`).
+  A split conversation loses the context the prompt expects (the "final turn" wrap-up allowance
+  applies to the last turn of each piece).
+- Reading the reply: an array of objects (a lone object or an object wrapping the array also
+  works) matched to turns by `turn_id` (int, integral float or digit string). A turn stays
+  unscored, and is counted by reason, when its entry is `missing`, `invalid` (rating not in the
+  allowed set, bool, text, or two entries for one id) or a `null_rating`; every turn of a failed
+  call is `call_failed`, of a call whose prompt was cut `prompt_truncated`, of a turn outside
+  the sample `not_sampled`. Entries for ids that were not asked are ignored and counted
+  (`unexpected_entries`). Unknown failure modes are dropped.
+- Scores (`scoring.py`): speakability rating 0 or 1 gives 0.0 or 1.0. Conciseness rating 1, 2, 3
+  gives 0.0, 0.5, 1.0; null is unscored. Conciseness' default threshold is 0.5
+  (`scoring.CONCISENESS_JUDGE_THRESHOLD`), so only rating 1 flags; speakability's is the
+  default 0.75, so only 0 flags. Conciseness failure modes are the flags and each maps to a
+  voice-prompt line; a speakability violation maps to one line. The explanation (600 characters
+  at most) is in `details`.
+- Sampling: `[judge] max_turns` limits the judged turns across the whole log (default all).
+  Turns are ranked by a SHA-256 of `seed`, conversation id and turn id and the first N kept, so
+  the same log, limit and seed give the same turns on any Python, and both judges see the same
+  turns. A sampled conversation sends only its sampled turns. `report["judge"]["sampling"]`
+  has `max_turns`, `seed`, `eligible_turns`, `judged_turns`, `sampled`; each conversation
+  judge reports `eligible_turns`, `judged_turns`, `scored_turns`, `unscored_turns` by reason,
+  `calls`, `failed_calls`, `failure_reasons`, `truncated_calls`, `unexpected_entries`.
+- Warnings (`report["judge"]["warnings"]`, printed as `WARNING:`): calls cut by the context
+  window, turns too long to send, other unscored turns, replies without a token count.
+- Not validated: ratings are one small model's reading of prompts written for live voice
+  agents; do not compare them across models, and compare runs only with the same model and
+  `context_tokens`.
+
+## Ollama context size
+Ollama cuts a prompt that exceeds `num_ctx` without returning an error (it only logs a warning
+on the server), and the conciseness prompt alone is roughly 2,500 to 3,000 tokens before any
+conversation. Raise the window with a Modelfile:
+```
+# Modelfile
+FROM qwen3:4b-instruct
+PARAMETER num_ctx 16384
+```
+```bash
+ollama pull qwen3:4b-instruct
+ollama create qwen3-4b-instruct-16k -f Modelfile
+```
+then in the run config set the model and tell the tool the window it must fit:
+```toml
+[llm]
+model = "qwen3-4b-instruct-16k"
+context_tokens = 16384
+```
+`ollama show qwen3-4b-instruct-16k` lists `num_ctx` under Parameters. Use a new model name:
+the cache key holds the model name, so an overwritten name could serve replies computed under
+the old window (a cached reply whose stored token count fails the check is asked for again).
+A larger window costs memory (the key-value cache grows with it); 8192 to 16384 suits the
+judges. Other servers have their own setting (llama.cpp `--ctx-size`, vLLM `--max-model-len`);
+set `context_tokens` to match. Do not set it above the real window: the tool would then send
+prompts the server cuts.
 
 ## Vendored code and licence
 - Source: https://github.com/ServiceNow/eva at commit d91b9821ef92a782673aa76c6cbe152003a20c81
@@ -246,6 +358,13 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
 - Rules before LLM: cheap, deterministic, explainable checks come first; judges refine.
 - No human labels: none are collected or assumed in v1.
 - Judge templates take plain text with an empty interruption reference.
+- Default model `qwen3:4b-instruct`: plain `qwen3:4b` always thinks, which costs tokens and,
+  within an output limit, can leave an empty reply. Thinking output is still tolerated.
+- Judges are reported apart from the rules: the share without judges decides the exit code by
+  default because it is deterministic and comparable across runs; a model's ratings can move
+  with the model, the window and the sample.
+- The wrong-takeaway judge's effect on `interruption_robustness` is kept out of the without-judges
+  share by also computing that metric's rules-only score.
 - One client for any OpenAI-compatible endpoint, local Ollama by default: no vendor SDK, no new
   dependency (stdlib `urllib`), and nothing leaves the machine unless the user opts in twice
   (`--judge`, then `--allow-remote`).
@@ -264,8 +383,10 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   200.
 - The turn mean is diluted by metrics that did not fire, which is why it no longer decides
   anything; the per-metric threshold (0.75 default) is a judgement call.
-- The judge metrics (`conciseness_judge`, `speakability_judge`) are not built; `run` uses
-  rules and the interruption simulation, plus the optional wrong-takeaway judge.
+- The conversation judges rate saved chat text with prompts written for live voice agents (see
+  `docs/prompt-notes.md`); their ratings are one small model's, not validated, and not
+  comparable across models. The truncation check is a heuristic on the server's token count.
+  A split or sampled conversation shows the model fewer turns than the prompt assumes.
 - The wrong-takeaway judge is one small model's opinion at temperature 0: not validated
   against human listeners or against other models, and its severity is the model's. Redaction
   is heuristic, so `--allow-remote` can still send identifying text it did not recognise.
@@ -288,8 +409,8 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
 - The turn layout fed to the templates is this project's choice, not upstream's.
 
 ## Open questions
-- Which model should run the judge metrics? (`qwen3:4b` on a local Ollama is the default for
-  the wrong-takeaway judge, chosen for size, not compared with other models.) Calls are cached
+- Which model should run the judges? (`qwen3:4b-instruct` on a local Ollama is the default,
+  chosen for size and for not thinking, not compared with other models.) Calls are cached
   on disk by request hash.
 - How should `elements` map to rule metrics (tables, links, images)?
 - How should per-turn scores aggregate to per-conversation scores? (per-run is the flagged share;

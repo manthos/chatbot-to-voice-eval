@@ -493,8 +493,13 @@ class InterruptionRobustnessMetric(Metric):
             cuts_out.append(cut_out)
 
         f = Findings(text)
+        rules_only = Findings(text)  # the same without the judge's risks: deterministic
         for r in sorted(distinct.values(), key=lambda r: r.span):
             f.add(*r.span, r.case, scoring.RISK_PENALTIES[r.severity], allow_overlap=True)
+            if r.case != scoring.JUDGE_CASE:
+                rules_only.add(
+                    *r.span, r.case, scoring.RISK_PENALTIES[r.severity], allow_overlap=True
+                )
         answer_seconds = timeline.seconds_at(answer.end) if answer is not None else None
         start_seconds = None
         if answer is not None:
@@ -512,6 +517,7 @@ class InterruptionRobustnessMetric(Metric):
                 * (start_seconds - scoring.ANSWER_START_FREE_SECONDS),
             )
             f.add(answer.start, answer.end, "late_answer", penalty, allow_overlap=True)
+            rules_only.add(answer.start, answer.end, "late_answer", penalty, allow_overlap=True)
 
         by_severity = {s: 0 for s in scoring.SEVERITY_RANK}
         for c in cuts_out:
@@ -566,6 +572,8 @@ class InterruptionRobustnessMetric(Metric):
                 "not_misleading": sum(j.get("misleading") is False for j in judged),
                 "failed": sum(j["status"] == "failed" for j in judged),
             }
+            # what the rules alone give; the run's "without judges" flags use this
+            details["score_without_judge"] = rules_only.finish(FIXES).score
         return f.finish(FIXES, details)
 
     def _ask_judge(

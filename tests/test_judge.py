@@ -23,7 +23,8 @@ from speakability_eval.schema import Message
 QUESTION = "Does it apply to my plan?"
 # At lag 0 the cut after "Yes" cannot be decided by the rules (see test_interruption_robustness).
 ANSWER = "Yes. It applies to annual plans. However, this does not apply to renewals."
-NO_LAG = RunConfig(stop_lag_seconds=0)
+WT_ONLY = ("interruption_robustness",)  # the conversation judges have their own tests
+NO_LAG = RunConfig(stop_lag_seconds=0, enabled=WT_ONLY)
 
 
 def log(*pairs, conv="c"):
@@ -212,7 +213,7 @@ def test_report_records_model_endpoint_calls_cache_hits_and_failures():
     assert j["misleading_cuts"] >= 1 and j["left_undetermined_cuts"] >= 1
     assert j["redaction"] is False and "not validated" in j["notice"]
     text = format_summary(report)
-    assert "Wrong-takeaway judge" in text and "model qwen3:4b" in text
+    assert "wrong-takeaway judge" in text and "model qwen3:4b" in text
     assert "failures" in text and "cache hits" in text
 
 
@@ -228,7 +229,9 @@ def test_judged_risk_flags_the_turn():
     assert quiet["judge"] is None and "Wrong-takeaway" not in format_summary(quiet)
     judged = run_messages(
         log((QUESTION, ANSWER)),
-        RunConfig(stop_lag_seconds=0, thresholds={"interruption_robustness": 0.95}),
+        RunConfig(
+            stop_lag_seconds=0, enabled=WT_ONLY, thresholds={"interruption_robustness": 0.95}
+        ),
         judge=WrongTakeawayJudge(FakeClient(lambda p: verdict(True, "high"))),
     )
     turn = judged["turns"][0]["metrics"]["interruption_robustness"]
@@ -283,7 +286,8 @@ def test_run_with_judge_uses_the_client_and_writes_the_report(tmp_path, monkeypa
     cfg = write_config(
         tmp_path,
         '[llm]\nmodel = "my-model"\nbase_url = "http://localhost:8080/v1"\n'
-        "[interruption_robustness]\nstop_lag_seconds = 0\n",
+        "[interruption_robustness]\nstop_lag_seconds = 0\n"
+        '[metrics]\nenabled = ["interruption_robustness"]\n',
     )
     out = tmp_path / "report.json"
     cli.main(
@@ -301,7 +305,7 @@ def test_run_with_judge_uses_the_client_and_writes_the_report(tmp_path, monkeypa
     report = json.loads(out.read_text())
     assert report["judge"]["misleading_cuts"] >= 1
     assert report["config"]["llm"]["base_url"] == "http://localhost:8080/v1"
-    assert "Wrong-takeaway judge" in capsys.readouterr().out
+    assert "wrong-takeaway judge" in capsys.readouterr().out
 
 
 def test_allow_remote_flag_is_passed_through(tmp_path, monkeypatch):
@@ -312,7 +316,17 @@ def test_allow_remote_flag_is_passed_through(tmp_path, monkeypatch):
         return FakeClient(lambda p: verdict(False))
 
     monkeypatch.setattr(cli, "make_client", fake_make)
-    cli.main(["run", write_log(tmp_path, (QUESTION, ANSWER)), "--judge", "--allow-remote"])
+    cfg = write_config(tmp_path, '[metrics]\nenabled = ["interruption_robustness"]\n')
+    cli.main(
+        [
+            "run",
+            write_log(tmp_path, (QUESTION, ANSWER)),
+            "--config",
+            cfg,
+            "--judge",
+            "--allow-remote",
+        ]
+    )
     assert seen["allow_remote"] is True
 
 
@@ -363,7 +377,7 @@ def test_llm_config_defaults_and_keys():
     d = parse_config({}).llm
     assert (d.base_url, d.model, d.reasoning_effort) == (
         "http://localhost:11434/v1",
-        "qwen3:4b",
+        "qwen3:4b-instruct",
         "none",
     )
     c = parse_config(

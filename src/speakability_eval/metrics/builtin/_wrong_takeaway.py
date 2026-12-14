@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ... import scoring
-from ...llm import LLMClient, LLMError
+from ...llm import LLMClient, LLMError, client_report
 
 SEVERITIES = tuple(scoring.SEVERITY_RANK)
 NOTICE = (
@@ -125,23 +125,19 @@ class WrongTakeawayJudge:
         return verdict
 
     def report(self) -> dict[str, Any]:
-        stats = self.client.stats
         return {
             "kind": scoring.JUDGE_CASE,
-            "model": self.client.model,
-            "endpoint_type": self.client.endpoint_type,
-            "redaction": self.client.endpoint_type == "remote",
-            "calls": stats.calls,
-            "cache_hits": stats.cache_hits,
-            "failures": stats.failures,
-            "retries": stats.retries,
-            "refused_over_cap": stats.over_cap,
-            "refused_endpoint_down": stats.unavailable,
+            **client_report(self.client),
+            **self.counts(),
+            "notice": NOTICE,
+        }
+
+    def counts(self) -> dict[str, Any]:
+        return {
             "undetermined_cuts": self.cuts,
             "unique_requests": len(self._memo),
             "deduplicated_cuts": self.deduplicated,
             "misleading_cuts": self.misleading,
             "not_misleading_cuts": self.not_misleading,
             "left_undetermined_cuts": self.left_undetermined,
-            "notice": NOTICE,
         }

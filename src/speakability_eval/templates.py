@@ -19,6 +19,7 @@ from importlib import resources
 
 import yaml
 
+from .metrics.base import Turn
 from .schema import Message
 
 NO_INTERRUPTIONS = "No interruptions in this data."
@@ -70,6 +71,16 @@ def group_turns(messages: list[Message]) -> list[TextTurn]:
         turns[-1].append((m.role, m.text))
         prev_role = m.role
     return [TextTurn(i, tuple(e)) for i, e in enumerate(turns)]
+
+
+def text_turn(turn: Turn) -> TextTurn:
+    """A scored turn as the prompts show it: the user's words, then the assistant's. The
+    turn id is the report's own, so a judge's answer matches back by id."""
+    entries: list[tuple[str, str]] = []
+    if turn.user_text.strip():
+        entries.append(("user", turn.user_text))
+    entries.append(("assistant", turn.text))
+    return TextTurn(turn.turn_id, tuple(entries))
 
 
 def format_conversation_turns(turns: list[TextTurn]) -> str:

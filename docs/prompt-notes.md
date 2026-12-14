@@ -14,7 +14,11 @@ Both templates render offline with `str.format()` on plain text turns
 | | `language_guidance` | empty string |
 
 The upstream turn layout is not specified in the two entries read, so the
-layout above is this project's choice.
+layout above is this project's choice. When the judge metrics run (`speakeval run --judge`),
+`templates.text_turn` builds each turn from a scored turn: the user text (if any) and the
+merged assistant text, under the report's own turn id, so ratings match back by id. A
+conversation is one call; when it is split or sampled, the prompt shows only the turns in
+that call and the "final turn" wrap-up allowance applies to the last turn shown.
 
 ## Expected judge output (JSON array, one entry per turn_id)
 

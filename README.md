@@ -56,33 +56,64 @@ A heard yes or no is never marked safe while a later condition, negation or
 reversal has not been heard: the cut is risky when a rule decides it and
 undetermined otherwise.
 
-### Wrong-takeaway judge (`--judge`, off by default)
+### Judges (`--judge`, off by default)
 
-`speakeval run FILE.jsonl --judge` asks a language model about the undetermined
-cuts only. It sees the user question, what the listener heard and the full
-answer, and returns whether the heard part is misleading, how severe that is and
-a one-line reason. A misleading verdict becomes a risk and is scored; a clean
-verdict settles the cut; a failed call leaves it undetermined and is counted.
-Identical heard prefixes are asked once. The report records the model, endpoint
-type, calls, cache hits and failures.
+`speakeval run FILE.jsonl --judge` also uses a language model, in three ways:
+
+- **`conciseness_judge`** and **`speakability_judge`** are metrics that use the two
+  vendored ServiceNow/eva prompts unchanged. One conversation goes in per call (split
+  when it does not fit the model's context window) and ratings are matched back to
+  turns by `turn_id`. A turn with a missing or invalid rating stays unscored and is
+  counted. Speakability 0 or 1 scores 0 or 1; conciseness 1, 2, 3 scores 0, 0.5, 1 and
+  only rating 1 flags a turn.
+- The **wrong-takeaway judge** asks about the undetermined cuts of
+  `interruption_robustness` only. It sees the user question, what the listener heard
+  and the full answer, and returns whether the heard part is misleading, how severe that
+  is and a one-line reason.
+
+Two flagged shares are reported: without judges (rules and simulation only,
+deterministic and comparable across runs) and with judges. The exit code uses the one
+without judges unless the config sets `judges_decide_exit = true` under `[run]`.
+`[judge] max_turns` judges only a seeded sample of turns and the report says how many
+were judged. Failed calls are counted by reason (timeout, HTTP status, parse error).
 
 The endpoint is any OpenAI-compatible chat API, set under `[llm]` in the config.
-The default is a local Ollama server with `qwen3:4b`:
+The default is a local Ollama server with `qwen3:4b-instruct` (plain `qwen3:4b` always
+thinks):
 
 ```toml
 [llm]
 base_url = "http://localhost:11434/v1"
-model = "qwen3:4b"
+model = "qwen3:4b-instruct"
 api_key_env = "MY_API_KEY"   # name of an environment variable; the key never goes in a file
 reasoning_effort = "none"
 max_calls = 200
+context_tokens = 4096        # the server's context window; see below
 ```
+
+**Raise Ollama's context size.** The conciseness prompt alone is roughly 2,500 to 3,000
+tokens, and Ollama cuts a prompt that does not fit its window. Make a model with a larger
+one and tell the tool:
+
+```
+# Modelfile
+FROM qwen3:4b-instruct
+PARAMETER num_ctx 16384
+```
+
+```bash
+ollama create qwen3-4b-instruct-16k -f Modelfile
+```
+
+and set `model = "qwen3-4b-instruct-16k"` and `context_tokens = 16384` under `[llm]`.
+The tool splits conversations to fit `context_tokens`, and warns, leaving the turns
+unscored, when the server's reported prompt size says the prompt was cut.
 
 A host that is not on this machine is refused unless you also pass
 `--allow-remote`; emails, phone numbers and long identifiers are then redacted
 before anything is sent (a heuristic, not a guarantee). Replies are cached in
 `.speakeval-cache/`, which is git-ignored and may hold fragments of your
-answers. Verdicts are one small model's opinion and are not validated against
+answers. Ratings and verdicts are one small model's opinion and are not validated against
 human listeners.
 
 This is a text simulation. It does not measure real barge-in, whether people

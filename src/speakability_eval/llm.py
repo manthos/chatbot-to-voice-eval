@@ -11,7 +11,10 @@ Used only by `speakeval run --judge`; nothing else in the tool talks to a model.
   stops asking an endpoint that failed several times in a row;
 - caps the requests sent per run and caches validated replies on disk, so a repeated run
   costs nothing;
-- accepts replies with thinking blocks and code fences around the JSON.
+- accepts replies with thinking blocks (also a closing tag with no opening one) and code
+  fences around the JSON, an object or an array;
+- counts why calls failed (timeout, HTTP status, parse error ...) and, for callers that ask,
+  checks the server's prompt token count against the context window.
 
 The cache holds the model's replies, which may quote the answers that were judged: keep
 the directory out of git (the default one is ignored) and out of shared folders.
@@ -30,7 +33,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 from urllib.parse import urlsplit
 
 from . import scoring
@@ -41,7 +44,17 @@ CACHE_VERSION = 1
 
 
 class LLMError(Exception):
-    """A call that did not produce a usable reply. Messages never contain keys or bodies."""
+    """A call that did not produce a usable reply. Messages never contain keys or bodies.
+
+    `reason` is a short category (timeout, connection_error, http_503, parse_error ...) that
+    the run report counts."""
+
+    reason = "error"
+
+    def __init__(self, message: str = "", reason: str | None = None) -> None:
+        super().__init__(message)
+        if reason:
+            self.reason = reason
 
 
 class LLMSetupError(LLMError):
@@ -51,13 +64,26 @@ class LLMSetupError(LLMError):
 class LLMParseError(LLMError):
     """The model answered, but not with the JSON that was asked for."""
 
+    reason = "parse_error"
+
 
 class LLMCapError(LLMError):
     """The per-run call cap was reached; nothing was sent."""
 
+    reason = "over_cap"
+
 
 class LLMUnavailable(LLMError):
     """The endpoint failed several times in a row; nothing was sent."""
+
+    reason = "endpoint_down"
+
+
+class LLMTruncatedError(LLMError):
+    """The server reports a prompt that fills (or is much shorter than) what was sent: the
+    model's context window cut it, so the reply cannot be trusted."""
+
+    reason = "prompt_truncated"
 
 
 # --- configuration -------------------------------------------------------------------------
@@ -73,6 +99,9 @@ class LLMConfig:
     retries: int = scoring.DEFAULT_LLM_RETRIES
     max_calls: int = scoring.DEFAULT_LLM_MAX_CALLS
     cache_dir: str = scoring.DEFAULT_LLM_CACHE_DIR  # "" turns the cache off
+    # The model's context window in tokens, as set on the server (Ollama: `num_ctx`). It sizes
+    # the batches of the conversation judges and the check for a truncated prompt.
+    context_tokens: int = scoring.DEFAULT_LLM_CONTEXT_TOKENS
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -169,40 +198,71 @@ def strip_reasoning(text: str) -> str:
     return text
 
 
-def extract_json_object(text: str) -> dict[str, Any]:
-    """The JSON object in a model reply, ignoring thinking blocks, code fences and chatter.
+def _fits(obj: Any, kind: type) -> bool:
+    if kind is dict:
+        return isinstance(obj, dict)
+    return isinstance(obj, list) and bool(obj) and all(isinstance(x, dict) for x in obj)
 
-    When a reply holds several objects the last one wins: examples come first, the answer
-    last. Raises LLMParseError when there is none."""
-    text = strip_reasoning(text).strip()
-    candidates = [text, *(m.group(1).strip() for m in _FENCE.finditer(text))]
-    for cand in candidates:
+
+def _json_values(text: str, kind: type) -> list[Any]:
+    """Every JSON value of type `kind` (dict or list) in `text`, in order of appearance:
+    the whole text, code fences, then any value embedded in chatter."""
+    found: list[Any] = []
+    for cand in [text, *(m.group(1).strip() for m in _FENCE.finditer(text))]:
         try:
             obj = json.loads(cand)
         except ValueError:
             continue
-        if isinstance(obj, dict):
-            return obj
+        if _fits(obj, kind):
+            found.append(obj)
+    if found:
+        return found[:1]  # the whole reply (or a fence) is the answer
+    opener = "{" if kind is dict else "["
     decoder = json.JSONDecoder()
-    found: dict[str, Any] | None = None
     i = 0
-    while (i := text.find("{", i)) != -1:
+    while (i := text.find(opener, i)) != -1:
         try:
             obj, end = decoder.raw_decode(text, i)
         except ValueError:
             i += 1
             continue
-        if isinstance(obj, dict):
-            found = obj
+        if _fits(obj, kind):
+            found.append(obj)
         i = end
-    if found is None:
-        raise LLMParseError("the reply holds no JSON object")
     return found
 
 
-def parse_reply(raw: str, validate: Callable[[dict[str, Any]], T]) -> T:
+def _search(text: str, kind: type) -> list[Any]:
+    found = _json_values(text, kind)
+    if not found and kind is list:  # one object where an array of one was asked for
+        found = [[obj] for obj in _json_values(text, dict)]
+    return found
+
+
+def extract_json(text: str, kind: type = dict) -> Any:
+    """The JSON object (`kind=dict`) or array of objects (`kind=list`; a lone object counts as
+    an array of one) in a model reply, ignoring thinking blocks, code fences and chatter.
+
+    When a reply holds several the last one wins: examples come first, the answer last.
+    A closing thinking tag with no opening one hides everything before it; should that
+    leave no JSON (the tag text was part of the answer), the text before it is searched
+    too. Raises LLMParseError when there is none."""
+    found = _search(strip_reasoning(text).strip(), kind)
+    if not found and _THINK_CLOSE.search(text):
+        found = _search(_THINK_OPEN.sub("", _THINK_CLOSE.sub("", text)).strip(), kind)
+    if not found:
+        name = "object" if kind is dict else "array"
+        raise LLMParseError(f"the reply holds no JSON {name}")
+    return found[-1]
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    return extract_json(text, dict)
+
+
+def parse_reply(raw: str, validate: Callable[[Any], T], kind: type = dict) -> T:
     """Parse a raw reply and validate it; `validate` raises ValueError for a bad shape."""
-    obj = extract_json_object(raw)
+    obj = extract_json(raw, kind)
     try:
         return validate(obj)
     except (ValueError, TypeError, KeyError) as exc:
@@ -216,13 +276,61 @@ def parse_reply(raw: str, validate: Callable[[dict[str, Any]], T]) -> T:
 class LLMStats:
     calls: int = 0  # requests sent, retries included
     cache_hits: int = 0
-    failures: int = 0  # complete_json calls that raised
+    failures: int = 0  # complete calls that raised
     retries: int = 0
-    over_cap: int = 0  # complete_json calls refused because the cap was reached
+    over_cap: int = 0  # complete calls refused because the cap was reached
     unavailable: int = 0  # refused because the endpoint was marked down
+    # Why the failed calls failed: timeout, connection_error, http_<status>, parse_error,
+    # empty_reply, bad_response, prompt_truncated, over_cap, endpoint_down. The counts add up
+    # to `failures`.
+    failure_reasons: dict[str, int] = field(default_factory=dict)
+    usage_unreported: int = 0  # replies that carried no prompt token count
 
-    def as_dict(self) -> dict[str, int]:
+    def count_failure(self, reason: str) -> None:
+        self.failures += 1
+        self.failure_reasons[reason] = self.failure_reasons.get(reason, 0) + 1
+
+    def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class Completion(Generic[T]):
+    """A validated reply with what the server said about the prompt."""
+
+    value: T
+    prompt_tokens: int | None  # the server's count; None when it did not report one
+    cached: bool = False
+
+
+def check_prompt_tokens(prompt_tokens: int, prompt_chars: int, context_tokens: int) -> None:
+    """Raise LLMTruncatedError when the reported prompt size says the model did not see all
+    of what was sent.
+
+    Two signs: the prompt fills the context window (a server truncates to fit, and a prompt
+    that nearly fills it leaves no room for the reply), or the server counted far fewer
+    tokens than the text can hold (a truncated prompt is reported at its cut size). Both are
+    heuristics: the second needs a long prompt to be reliable."""
+    if context_tokens > 0 and prompt_tokens >= scoring.TRUNCATION_FILL_RATIO * context_tokens:
+        raise LLMTruncatedError(
+            f"the prompt used {prompt_tokens} of {context_tokens} context tokens; "
+            "the model's context window is too small for it"
+        )
+    estimate = prompt_chars / scoring.CHARS_PER_TOKEN
+    if (
+        estimate >= scoring.TRUNCATION_MIN_ESTIMATE_TOKENS
+        and prompt_tokens < scoring.TRUNCATION_SHORT_RATIO * estimate
+    ):
+        raise LLMTruncatedError(
+            f"the server counted {prompt_tokens} prompt tokens for about {estimate:.0f} "
+            "expected; the prompt was probably cut"
+        )
+
+
+def _token_count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
 
 
 class DiskCache:
@@ -234,20 +342,26 @@ class DiskCache:
     def _path(self, key: str) -> Path:
         return self.dir / key[:2] / f"{key}.json"
 
-    def get(self, key: str) -> str | None:
+    def get(self, key: str) -> tuple[str, int | None] | None:
+        """The cached reply and the prompt token count the server reported for it."""
         try:
             data = json.loads(self._path(key).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         content = data.get("content") if isinstance(data, dict) else None
-        return content if isinstance(content, str) else None
+        if not isinstance(content, str):
+            return None
+        return content, _token_count(data.get("prompt_tokens"))
 
-    def put(self, key: str, content: str) -> None:
+    def put(self, key: str, content: str, prompt_tokens: int | None = None) -> None:
         path = self._path(key)
+        entry: dict[str, Any] = {"content": content}
+        if prompt_tokens is not None:
+            entry["prompt_tokens"] = prompt_tokens
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"content": content}), encoding="utf-8")
+            tmp.write_text(json.dumps(entry), encoding="utf-8")
             tmp.chmod(0o600)
             tmp.replace(path)
         except OSError:
@@ -296,6 +410,19 @@ class LLMClient(Protocol):
     stats: LLMStats
 
     def complete_json(self, messages: Messages, validate: Callable[[dict[str, Any]], T]) -> T: ...
+
+    def complete(
+        self,
+        messages: Messages,
+        validate: Callable[[Any], T],
+        *,
+        kind: type = dict,
+        check_tokens: Callable[[int], None] | None = None,
+    ) -> Completion[T]: ...
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
 
 
 class OpenAICompatClient:
@@ -348,32 +475,62 @@ class OpenAICompatClient:
     # -- public ----------------------------------------------------------------------------
 
     def complete_json(self, messages: Messages, validate: Callable[[dict[str, Any]], T]) -> T:
+        return self.complete(messages, validate).value
+
+    def complete(
+        self,
+        messages: Messages,
+        validate: Callable[[Any], T],
+        *,
+        kind: type = dict,
+        check_tokens: Callable[[int], None] | None = None,
+    ) -> Completion[T]:
+        """Ask once and return the validated reply (a JSON object, or with `kind=list` an
+        array of objects). `check_tokens` gets the server's prompt token count and raises
+        LLMTruncatedError when the prompt was cut; such a reply is never cached, and a cached
+        reply whose count fails the check is asked for again."""
         try:
-            return self._complete_json(messages, validate)
-        except LLMError:
-            self.stats.failures += 1
+            return self._complete(messages, validate, kind, check_tokens)
+        except LLMError as exc:
+            self.stats.count_failure(exc.reason)
             raise
 
     # -- internals -------------------------------------------------------------------------
 
-    def _complete_json(self, messages: Messages, validate: Callable[[dict[str, Any]], T]) -> T:
+    def _complete(
+        self,
+        messages: Messages,
+        validate: Callable[[Any], T],
+        kind: type,
+        check_tokens: Callable[[int], None] | None,
+    ) -> Completion[T]:
         sent = [{"role": m["role"], "content": m["content"]} for m in messages]
         if self.endpoint_type == "remote":
             sent = [{**m, "content": redact(m["content"])} for m in sent]
         key = self._cache_key(sent)
         if self._cache is not None and (cached := self._cache.get(key)) is not None:
+            raw, tokens = cached
             try:
-                value = parse_reply(cached, validate)
-            except LLMParseError:
-                pass  # an unusable cache entry is a miss
+                if check_tokens is not None and tokens is not None:
+                    check_tokens(tokens)
+                value = parse_reply(raw, validate, kind)
+            except LLMError:
+                pass  # an unusable or truncated cache entry is a miss
             else:
                 self.stats.cache_hits += 1
-                return value
-        raw = self._request(sent)
-        value = parse_reply(raw, validate)  # only replies that parse are cached
+                if check_tokens is not None and tokens is None:
+                    self.stats.usage_unreported += 1
+                return Completion(value, tokens, cached=True)
+        raw, tokens = self._request(sent)
+        if check_tokens is not None:
+            if tokens is None:
+                self.stats.usage_unreported += 1
+            else:
+                check_tokens(tokens)  # raises for a truncated prompt; nothing is cached
+        value = parse_reply(raw, validate, kind)  # only replies that parse are cached
         if self._cache is not None:
-            self._cache.put(key, raw)
-        return value
+            self._cache.put(key, raw, tokens)
+        return Completion(value, tokens)
 
     def _cache_key(self, sent: Messages) -> str:
         material = {
@@ -408,7 +565,7 @@ class OpenAICompatClient:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
-    def _request(self, sent: Messages) -> str:
+    def _request(self, sent: Messages) -> tuple[str, int | None]:
         if self._consecutive_failures >= scoring.LLM_MAX_CONSECUTIVE_FAILURES:
             self.stats.unavailable += 1
             raise LLMUnavailable(
@@ -422,7 +579,7 @@ class OpenAICompatClient:
             self.endpoint_type == "local",
         )
         attempts = 1 + max(0, self.config.retries)
-        problem = "no attempt was made"
+        problem, reason = "no attempt was made", "error"
         for attempt in range(attempts):
             if self.stats.calls >= self.config.max_calls:
                 self.stats.over_cap += 1
@@ -431,30 +588,52 @@ class OpenAICompatClient:
             try:
                 status, body = self._transport(request)
             except (OSError, TimeoutError) as exc:
+                reason = "timeout" if _is_timeout(exc) else "connection_error"
                 problem = f"network error ({type(exc).__name__})"
             else:
                 if status == 200:
                     self._consecutive_failures = 0
                     return self._content(body)
-                problem = f"HTTP {status}"
+                problem, reason = f"HTTP {status}", f"http_{status}"
                 if not (status in (408, 425, 429) or status >= 500):
                     break  # 400, 401, 404 ...: asking again will not help
             if attempt + 1 < attempts:
                 self.stats.retries += 1
                 self._sleep(scoring.LLM_RETRY_BACKOFF_SECONDS * 2**attempt)
         self._consecutive_failures += 1
-        raise LLMError(f"request failed: {problem}")
+        raise LLMError(f"request failed: {problem}", reason)
 
-    def _content(self, body: str) -> str:
+    def _content(self, body: str) -> tuple[str, int | None]:
         try:
-            content = json.loads(body)["choices"][0]["message"]["content"]
+            data = json.loads(body)
+            content = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             self._consecutive_failures += 1
-            raise LLMError("unexpected response shape") from exc
+            raise LLMError("unexpected response shape", "bad_response") from exc
         if not isinstance(content, str) or not content.strip():
             self._consecutive_failures += 1
-            raise LLMError("the reply was empty")
-        return content
+            raise LLMError("the reply was empty", "empty_reply")
+        usage = data.get("usage")
+        tokens = _token_count(usage.get("prompt_tokens")) if isinstance(usage, dict) else None
+        return content, tokens
+
+
+def client_report(client: LLMClient) -> dict[str, Any]:
+    """What the run report says about the client: model, endpoint, call counts, why calls failed."""
+    stats = client.stats
+    return {
+        "model": client.model,
+        "endpoint_type": client.endpoint_type,
+        "redaction": client.endpoint_type == "remote",
+        "calls": stats.calls,
+        "cache_hits": stats.cache_hits,
+        "failures": stats.failures,
+        "failure_reasons": dict(sorted(stats.failure_reasons.items())),
+        "retries": stats.retries,
+        "refused_over_cap": stats.over_cap,
+        "refused_endpoint_down": stats.unavailable,
+        "usage_unreported": stats.usage_unreported,
+    }
 
 
 def make_client(config: LLMConfig, allow_remote: bool = False) -> OpenAICompatClient:

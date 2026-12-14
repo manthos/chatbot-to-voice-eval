@@ -127,8 +127,8 @@ def test_enabled_subset_and_validation():
     log = load_log(SAMPLE)
     report = run_messages(log, RunConfig(enabled=("markup",)))
     assert list(report["turns"][0]["metrics"]) == ["markup"]
-    with pytest.raises(ConfigError, match="unknown metric 'speakability_judge'"):
-        select_metrics(RunConfig(enabled=("speakability_judge",)), _registry())
+    with pytest.raises(ConfigError, match="unknown metric 'nope'"):
+        select_metrics(RunConfig(enabled=("nope",)), _registry())
     with pytest.raises(ConfigError, match="not enabled"):
         run_messages(log, RunConfig(enabled=("markup",), weights={"structure": 2.0}))
     with pytest.raises(ConfigError, match="weight above 0"):
@@ -164,7 +164,7 @@ def test_judge_metrics_are_refused():
 
     reg = MetricRegistry()
     reg.register(J)
-    with pytest.raises(ConfigError, match="only rule and simulation metrics run"):
+    with pytest.raises(ConfigError, match="judge metric; it runs only with --judge"):
         select_metrics(RunConfig(enabled=("j",)), reg)
 
 
