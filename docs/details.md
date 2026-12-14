@@ -1,0 +1,229 @@
+# Details
+
+The full reference that used to be the README: interruption robustness, judges, replay, compare and the guard. The short introduction is in [../README.md](../README.md).
+
+An offline command-line tool that checks saved chatbot or text-agent answers
+for speakability, before the agent becomes a voice agent. It reads a JSONL log
+and produces per-turn scores, a report and suggested voice-prompt lines.
+It does no audio work and never calls a live agent. It calls a model only when you
+pass `--judge` (see below).
+
+Status: rule metrics (markup, URLs and codes, lists and tables, visual
+references, rich elements, numbers and dates, spoken duration) and one
+simulation metric (`interruption_robustness`) are built, with an optional
+wrong-takeaway judge for cuts the rules cannot decide, two optional conversation
+judges, and `compare` for a log before and after a change, with a check that the facts
+survived. Scores are diagnostic and not validated against human listeners.
+
+## Quick start
+
+```bash
+uv sync
+uv run speakeval validate examples/sample.jsonl
+uv run speakeval run examples/sample.jsonl
+uv run speakeval run examples/sample.jsonl --config run.toml --out reports/run.json
+uv run speakeval run examples/sample.jsonl --addendum addendum.txt
+uv run speakeval compare examples/before.jsonl examples/after.jsonl
+uv run speakeval export-replay examples/before.jsonl --out questions.jsonl
+uv run pytest
+uv run ruff check .
+```
+
+`run` prints a summary and exits 0 when the share of flagged turns is within
+the limit (default 25%), 1 when it is above, and 2 on bad input. A turn is
+flagged when any metric scores below its threshold (default 0.75). `--out`
+writes the full JSON report: every metric result with evidence offsets, the
+distributions, the worst turns and the suggested voice-prompt lines. All
+config keys are listed in `src/speakability_eval/config.py`.
+
+## Interruption robustness ("key facts first")
+
+`interruption_robustness` asks what a listener takes away if they cut the
+voice off at a plausible point. It finds key facts by rules: the direct
+answer, matched to the question type (yes/no, number, date, name), plus
+actions, conditions, warnings, negations and follow-up questions. When no
+direct answer can be identified, it says so rather than guessing. It then
+cuts the answer at sentence ends, clause boundaries, list items, the first
+number or conclusion marker, and after 2, 4, 6 and 10 seconds of estimated
+speech. At each cut the listener hears the text up to the cut, plus the
+words spoken during a stop lag (0.8 s by default). Each cut gets a key-fact
+coverage figure and a status of safe, risky or undetermined. Risks are:
+
+- a yes or no heard before its condition
+- a number heard without its unit or qualifier
+- an action heard without its warning
+- a negation or reversal not yet heard
+
+Cut points, seconds, word-boundary cuts and the lag can be set under
+`[interruption_robustness]` in the config.
+
+A heard yes or no is never marked safe while a later condition, negation or
+reversal has not been heard: the cut is risky when a rule decides it and
+undetermined otherwise.
+
+### Judges (`--judge`, off by default)
+
+`speakeval run FILE.jsonl --judge` also uses a language model, in three ways:
+
+- **`conciseness_judge`** and **`speakability_judge`** are metrics that use the two
+  vendored ServiceNow/eva prompts unchanged. One conversation goes in per call (split
+  when it does not fit the model's context window) and ratings are matched back to
+  turns by `turn_id`. A turn with a missing or invalid rating stays unscored and is
+  counted. Speakability 0 or 1 scores 0 or 1; conciseness 1, 2, 3 scores 0, 0.5, 1 and
+  only rating 1 flags a turn.
+- The **wrong-takeaway judge** asks about the undetermined cuts of
+  `interruption_robustness` only. It sees the user question, what the listener heard
+  and the full answer, and returns whether the heard part is misleading, how severe that
+  is and a one-line reason.
+
+Two flagged shares are reported: without judges (rules and simulation only,
+deterministic and comparable across runs) and with judges. The exit code uses the one
+without judges unless the config sets `judges_decide_exit = true` under `[run]`.
+`[judge] max_turns` judges only a seeded sample of turns and the report says how many
+were judged. Failed calls are counted by reason (timeout, HTTP status, parse error) in `run`
+and in `compare`. `timeout_seconds` under `[llm]` sets how long to wait for one reply; unset, it
+is 300 for a local endpoint (a local model has to load, and a CPU reads a long prompt slowly)
+and 120 for a remote one.
+
+The endpoint is any OpenAI-compatible chat API, set under `[llm]` in the config.
+The default is a local Ollama server with `qwen3:4b-instruct` (plain `qwen3:4b` always
+thinks):
+
+```toml
+[llm]
+base_url = "http://localhost:11434/v1"
+model = "qwen3:4b-instruct"
+api_key_env = "MY_API_KEY"   # name of an environment variable; the key never goes in a file
+reasoning_effort = "none"
+max_calls = 200
+context_tokens = 4096        # the server's context window; see below
+```
+
+**Raise Ollama's context size.** The conciseness prompt alone is roughly 2,500 to 3,000
+tokens, and Ollama cuts a prompt that does not fit its window. Make a model with a larger
+one and tell the tool:
+
+```
+# Modelfile
+FROM qwen3:4b-instruct
+PARAMETER num_ctx 16384
+```
+
+```bash
+ollama create qwen3-4b-instruct-16k -f Modelfile
+```
+
+and set `model = "qwen3-4b-instruct-16k"` and `context_tokens = 16384` under `[llm]`.
+The tool splits conversations to fit `context_tokens`, and warns, leaving the turns
+unscored, when the server's reported prompt size says the prompt was cut.
+
+A host that is not on this machine is refused unless you also pass
+`--allow-remote`; emails, phone numbers and long identifiers are then redacted
+before anything is sent (a heuristic, not a guarantee). Replies are cached in
+`.speakeval-cache/`, which is git-ignored and may hold fragments of your
+answers. Ratings and verdicts are one small model's opinion and are not validated against
+human listeners.
+
+This is a text simulation. It does not measure real barge-in, whether people
+actually interrupt at these points, or speech-recognition errors. Timing
+uses the same words-per-minute estimate as `spoken_duration`.
+
+## Answers from a model, and a chart
+
+For a demonstration on real answers, `examples/support/` holds an invented knowledge base, a
+plain text-chat support prompt and 60 questions (30 dev, 30 held-out). `speakeval replay`
+answers questions with a model (local Ollama by default; cached and resumable), and
+`speakeval chart` draws the flagged share before and after from a `compare` report (needs
+`uv sync --extra chart`). The commands, in the order that keeps the addendum from dev and the
+chart from held-out, are in [docs/before-after-demo.md](before-after-demo.md).
+
+## Comparing before and after
+
+```bash
+uv run speakeval export-replay before.jsonl --out questions.jsonl   # your replay script's input
+# ... replay the questions against the changed agent and log the answers as after.jsonl ...
+uv run speakeval compare before.jsonl after.jsonl --out reports/cmp.json --addendum addendum.txt
+```
+
+`export-replay` writes one JSON object per conversation, `{"conversation_id", "user_messages"}`,
+with one entry per answered turn in order (an empty string marks a turn where the assistant
+spoke first). `export-replay` never calls an agent; replay the questions with your own script,
+or with `speakeval replay` (below).
+
+`compare` scores both logs with the same config (and the same judge settings with `--judge`),
+then pairs turns by conversation id and position. A pair needs the same user text; a turn
+without a partner, or with different user text, is listed and left out instead of being paired.
+For the paired turns it reports, per metric and overall, the flagged share before and the same
+turns after, in three parts: still flagged, no longer flagged with a suspected fact change, and
+no longer flagged with none suspected (the middle part is never counted as an improvement);
+the spoken-seconds distributions before and after; and the newly flagged turns. A metric counts for
+a pair only when both sides scored it. Exit code 0 means the comparison ran, 2 bad input.
+
+With `--judge` each log gets its own client built from the same `[llm]` settings (so each has
+its own `max_calls` cap, and a compare can send up to three times the cap) and a third client
+does the fact check; replies are cached, so a repeated compare costs nothing. Without `--judge`
+nothing leaves the machine.
+
+One run on each side shows no causal effect, and replaying the same user messages against a
+changed agent only approximates a multi-turn conversation, since later user messages were
+written for the earlier answers. The report and console say so. `examples/before.jsonl` and
+`examples/after.jsonl` are a small synthetic pair: one turn fixed, one newly flagged, one with a
+planted fact change.
+
+### Correctness guard
+
+A rewrite can sound better by losing something. Next to the voice result, `compare` always runs
+a rule check on each pair for numbers, quantities, times, dates, phone-number-like codes,
+negations and conditions that disappeared, appeared or changed. Equivalent spoken forms are
+accepted (`14:30` and "two thirty p.m.", `5 km` and "five kilometers", `05/01/2026` and
+"January fifth, twenty twenty-six"). Each finding is `suspected` or, when the rules cannot decide
+(a unit dropped, a conversion rounded, a condition reworded), `undetermined`.
+
+With `--judge` a model also reads each pair whose text differs and lists missing, changed or
+added key facts. Each finding has to quote the answers exactly, and the code throws it away when
+the quote is not in the answer, when it is about a link, or when the same number, date or time
+is in the other answer in another form ("14:30" and "two thirty p.m."). Removed and added links
+are listed apart, not as fact changes. The model can add suspicion but never clears a rule
+finding.
+
+The guard changes no score and no flagged share. Its one effect: a turn with a suspected fact
+change is not counted as fixed (it is shown as "fixed, but a fact change is suspected"). The
+figures without judges use the rules of the guard only; the model's findings count only in the
+figures with judges. It is a heuristic for English and does not read meaning: a lost name or
+instruction goes unseen without `--judge`, and a model's check is one small model's opinion,
+not validated.
+What the scores and the guard do not capture is in [docs/limits.md](limits.md).
+
+### Checking the guard
+
+```bash
+uv run speakeval guard-check --config run.toml          # rules and the model of [llm]
+uv run speakeval guard-check --rules-only               # rules only, no model, offline
+```
+
+`guard-check` runs the guard on built-in pairs of answers whose right verdict is known because
+of how they were made: equivalent rewrites (the same fact in another written or spoken form, a
+list turned into a sentence, a link left out) that must pass, and real changes (another number,
+a dropped step or warning, a swapped name) that must be caught. Nobody labels anything. It
+prints, for the rules, the model and both together, the false alarms, the misses and the failed
+calls. It measures the guard on these pairs with your model only.
+
+### Voice-prompt addendum
+
+`--addendum FILE` on `run` and `compare` writes the suggested voice-prompt lines as `- line`
+entries, most frequent first, each line counted once per turn and near-duplicates merged (lines
+that share most of their words). A general line is dropped when a more specific line that covers
+it is there (the speakability judge's "plain spoken sentences only: no markdown, ..." goes when
+the markdown line is present). For `compare` the lines are the ones still suggested for the
+after log.
+
+## Log format
+
+One JSON message per line: `conversation_id`, `role` (`user` or `assistant`),
+`text`; optional `timestamp`, `language`, `elements`. See `examples/sample.jsonl`.
+
+## Licence
+
+Apache-2.0. Two judge prompts are vendored from ServiceNow/eva (MIT); see
+`THIRD_PARTY_NOTICES`. This project is independent and not endorsed by
+ServiceNow.

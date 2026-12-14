@@ -132,6 +132,27 @@ def test_the_footnote_says_what_the_overall_bars_show():
     assert "4 more are newly flagged" in chart.footnote_lines(chart_data(newly, "m"))[1]
 
 
+def test_metrics_with_nothing_flagged_are_one_line_not_rows():
+    quiet = report(
+        per_metric={
+            **report()["per_metric"],
+            "structure": block(30),  # nothing flagged before or after
+            "rich_elements": block(30),
+        }
+    )
+    data = chart_data(quiet, "m")
+    assert [r.label for r in data.rows] == ["Overall: any metric", "markup", "urls_and_codes"]
+    assert data.quiet_metrics == ("rich_elements", "structure")
+    assert any("rich_elements, structure" in line for line in chart.footnote_lines(data))
+
+
+def test_title_and_note_default_and_override():
+    assert chart_data(report(), "m").title == chart.DEFAULT_TITLE
+    data = chart_data(report(), "m", title=" Custom ", note="Extra line.")
+    assert data.title == "Custom"
+    assert chart.footnote_lines(data)[-1] == "Extra line."
+
+
 def test_a_report_whose_parts_do_not_add_up_is_refused_not_drawn():
     broken = report()
     broken["flagged_turns"]["fixed_with_fact_change"] += 1

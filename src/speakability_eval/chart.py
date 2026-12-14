@@ -34,6 +34,9 @@ INK_SECONDARY = "#666666"
 GRID = "#e6e6e6"
 
 
+DEFAULT_TITLE = "Flagged turns, before and after"
+
+
 class ChartError(ValueError):
     """The report cannot be charted, or the plotting library is missing."""
 
@@ -70,6 +73,9 @@ class ChartData:
     after_name: str
     suspected_fact_changes: int  # all paired turns the rules of the guard suspect, flagged or not
     notice: str = DISCLAIMER
+    quiet_metrics: tuple[str, ...] = ()  # scored on paired turns, nothing flagged before or after
+    title: str = DEFAULT_TITLE
+    note: str = ""  # an extra footnote line, as given by the user
 
 
 _PART_KEYS = ("fixed", "fixed_with_fact_change", "newly_flagged", "unchanged_flagged")
@@ -107,7 +113,12 @@ def answering_model_from_inputs(report: dict[str, Any]) -> str | None:
     return models.pop() if len(models) == 1 else None
 
 
-def chart_data(report: dict[str, Any], answering_model: str | None = None) -> ChartData:
+def chart_data(
+    report: dict[str, Any],
+    answering_model: str | None = None,
+    title: str | None = None,
+    note: str | None = None,
+) -> ChartData:
     """The rows and labels of the chart. `answering_model` overrides what the replay settings
     files say; with neither, raises ChartError rather than leave the model off the image."""
     if not isinstance(report, dict) or "per_metric" not in report or "flagged_turns" not in report:
@@ -127,9 +138,13 @@ def chart_data(report: dict[str, Any], answering_model: str | None = None) -> Ch
     with_judges = report.get("flagged_turns_with_judges")
     if with_judges and (r := _row("Overall, with judges", with_judges, with_model=True)):
         rows.append(r)
+    quiet: list[str] = []
     for mid, block in report["per_metric"].items():
         if r := _row(mid, block, with_model=block.get("kind") == "judge"):
-            rows.append(r)
+            if r.flagged_before == 0 and r.flagged_after == 0:
+                quiet.append(mid)  # one line under the chart instead of an empty row
+            else:
+                rows.append(r)
     judge_model = None
     if report.get("judging"):
         for side in ("before", "after"):
@@ -146,6 +161,9 @@ def chart_data(report: dict[str, Any], answering_model: str | None = None) -> Ch
         before_name=Path(str(inputs.get("before", "before"))).name,
         after_name=Path(str(inputs.get("after", "after"))).name,
         suspected_fact_changes=(guard.get("rules_only_pairs") or {}).get("suspected", 0),
+        quiet_metrics=tuple(quiet),
+        title=(title or "").strip() or DEFAULT_TITLE,
+        note=(note or "").strip(),
     )
 
 
@@ -167,6 +185,14 @@ def footnote_lines(data: ChartData) -> list[str]:
     ]
     if any(r.with_model for r in data.rows):
         lines.append("Rows with judges also count the fact check of the model.")
+    if data.quiet_metrics:
+        lines.append(
+            f"Nothing flagged before or after (n = {overall.paired_turns}): "
+            + ", ".join(data.quiet_metrics)
+            + "."
+        )
+    if data.note:
+        lines.append(data.note)
     return lines
 
 
@@ -235,8 +261,9 @@ def render(data: ChartData, out: str | Path) -> None:
     ax.set_yticks(range(n_rows))
     ax.set_yticklabels([f"{r.label}\nn = {r.paired_turns}" for r in data.rows], fontsize=9)
     ax.invert_yaxis()
-    ax.set_xlim(0, longest + 50)
-    ticks = list(range(0, int(longest) + 1, 20 if longest > 40 else 10))
+    step = 20 if longest > 40 else 10
+    ticks = list(range(0, int(-(-longest // step)) * step + 1, step))  # up to the largest bar
+    ax.set_xlim(0, max(longest + 50, ticks[-1]))
     ax.set_xticks(ticks)
     ax.set_xticklabels([f"{t}%" for t in ticks], fontsize=8.5, color=INK_SECONDARY)
     ax.set_xlabel(
@@ -280,7 +307,7 @@ def render(data: ChartData, out: str | Path) -> None:
 
     judge = f"judge model: {data.judge_model}" if data.judge_model else "judges: rules only"
     top = 1 - 0.02
-    fig.text(0.02, top, "Flagged turns, before and after", fontsize=13, weight="bold", color=INK)
+    fig.text(0.02, top, data.title, fontsize=13, weight="bold", color=INK)
     fig.text(
         0.02,
         top - 0.42 / fig_h,

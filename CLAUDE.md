@@ -56,7 +56,7 @@ uv run speakeval replay examples/support/dev.jsonl --system examples/support/sys
                                          # (--addendum FILE adds lines to the system message;
                                          # run the same command again to resume)
 uv sync --extra chart                    # matplotlib, needed only by `chart`
-uv run speakeval chart runs/compare.json --out runs/chart.png
+uv run speakeval chart runs/compare.json --out runs/chart.png [--title TEXT] [--note TEXT]
                                          # flagged share before and after, from a compare report
 ```
 The whole before and after experiment on real answers is in `docs/before-after-demo.md`.
@@ -123,6 +123,12 @@ The whole before and after experiment on real answers is in `docs/before-after-d
 - `examples/support/`: the demo scenario: `system.txt` (a plain text-chat support agent),
   `knowledge.txt` (one invented knowledge base), `dev.jsonl` and `heldout.jsonl` (30 questions
   each, in the `export-replay` format)
+- `README.md`: the short introduction for a first-time visitor (what it does, install, a quickstart
+  on `examples/` that needs no model, the metrics table, the chart, the demo finding, credits);
+  `docs/details.md` is the long reference that used to be the README (judges, Ollama, replay,
+  compare, guard). Keep every README command runnable offline on `examples/`
+- `docs/images/before-after.png`: the chart of the held-out demo, a copy of `runs/chart.png`
+  (`runs/` is ignored, `docs/images/` is tracked); regenerate it when `chart` changes
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
 - `docs/before-after-demo.md`: the exact commands for the experiment on real answers
 - `docs/limits.md`: "What the score does not capture": correctness against a source, dropped or
@@ -625,9 +631,14 @@ with a model, or replay them with your own script.
   never overwrites or deletes an output). A cap or a dead endpoint ends the run and leaves the
   rest unattempted. Exit 0 when every question is answered, 1 when some are not (run the same
   command again), 2 on bad input, a refused endpoint, an unreadable file or a bad output.
-- `speakeval chart REPORT --out IMAGE [--answering-model NAME]`: REPORT is a `compare --out`
-  file. Rows: the overall flagged share (any metric), the overall with judges when judges ran,
-  then each metric with paired turns, each with its n. The before bar is the flagged share; the
+- `speakeval chart REPORT --out IMAGE [--answering-model NAME] [--title TEXT] [--note TEXT]`:
+  REPORT is a `compare --out` file. Rows: the overall flagged share (any metric), the overall
+  with judges when judges ran, then each metric with paired turns and something flagged before
+  or after, each with its n. Metrics with paired turns but nothing flagged on either side are
+  not rows: one footnote line names them (`ChartData.quiet_metrics`). The x axis is labelled up
+  to the first tick at or above the largest bar. `--title` replaces the neutral default
+  (`chart.DEFAULT_TITLE`); `--note` adds one footnote line after the others (the guard-adjustment
+  disclosure for the held-out chart goes there). The before bar is the flagged share; the
   after bar has three parts: still flagged, no longer flagged with a suspected fact change
   (hatched) and no longer flagged with none suspected, from `flagged_after`,
   `fixed_with_fact_change` and `fixed` of the report (rows of judge metrics and the overall row
@@ -817,6 +828,8 @@ prompts the server cuts.
   and cap behave the same; the answering model and the judge model are set by two config files.
 - The output of `replay` is refused rather than merged when its settings changed: one log must
   not mix answers made under different prompts or models.
+- The README is short on purpose and states the demo finding as one run with a 4B model, no
+  causal claim; the full reference lives in `docs/details.md`.
 - `chart` reads the answering model from the replay settings files instead of the compare
   report: `compare` reads logs only and cannot know it.
 

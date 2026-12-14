@@ -245,7 +245,7 @@ def _chart(args: argparse.Namespace) -> int:
         print(f"{args.report}: not valid JSON ({exc})", file=sys.stderr)
         return 2
     try:
-        data = chart_data(report, args.answering_model)
+        data = chart_data(report, args.answering_model, args.title, args.note)
         render(data, args.out)
     except ChartError as exc:
         print(f"speakeval chart: {exc}", file=sys.stderr)
@@ -397,6 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="the model that wrote the answers; by default read from the .meta.json files "
         "that `speakeval replay` writes next to its logs",
     )
+    ch.add_argument("--title", metavar="TEXT", help="chart title (default: a neutral one)")
+    ch.add_argument("--note", metavar="TEXT", help="an extra footnote line under the chart")
     ch.set_defaults(func=_chart)
     return p
 
