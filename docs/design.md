@@ -704,19 +704,19 @@ conversation. Raise the window with a Modelfile:
 ```
 # Modelfile
 FROM qwen3:4b-instruct
-PARAMETER num_ctx 16384
+PARAMETER num_ctx 8192
 ```
 ```bash
 ollama pull qwen3:4b-instruct
-ollama create qwen3-4b-instruct-16k -f Modelfile
+ollama create qwen3-judge -f Modelfile
 ```
 then in the run config set the model and tell the tool the window it must fit:
 ```toml
 [llm]
-model = "qwen3-4b-instruct-16k"
-context_tokens = 16384
+model = "qwen3-judge"
+context_tokens = 8192
 ```
-`ollama show qwen3-4b-instruct-16k` lists `num_ctx` under Parameters. Use a new model name:
+`ollama show qwen3-judge` lists `num_ctx` under Parameters. Use a new model name:
 the cache key holds the model name, so an overwritten name could serve replies computed under
 the old window (a cached reply whose stored token count fails the check is asked for again).
 A larger window costs memory (the key-value cache grows with it); 8192 to 16384 suits the

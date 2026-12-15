@@ -139,15 +139,15 @@ one and tell the tool:
 ```
 # Modelfile
 FROM qwen3:4b-instruct
-PARAMETER num_ctx 16384
+PARAMETER num_ctx 8192
 ```
 
 ```bash
 ollama pull qwen3:4b-instruct
-ollama create qwen3-4b-instruct-16k -f Modelfile
+ollama create qwen3-judge -f Modelfile
 ```
 
-and set `model = "qwen3-4b-instruct-16k"` and `context_tokens = 16384` under `[llm]`.
+and set `model = "qwen3-judge"` and `context_tokens = 8192` under `[llm]`.
 The tool splits conversations to fit `context_tokens`, and warns, leaving the turns
 unscored, when the server's reported prompt size says the prompt was cut.
 

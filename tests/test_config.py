@@ -83,4 +83,4 @@ def test_example_configs_load():
     examples = Path(__file__).parents[1] / "examples"
     load_config(str(examples / "run.toml"))
     judge = load_config(str(examples / "judge.toml"))
-    assert judge.llm.context_tokens == 16384
+    assert judge.llm.context_tokens == 8192

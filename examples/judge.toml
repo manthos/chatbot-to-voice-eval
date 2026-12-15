@@ -1,13 +1,15 @@
 # For `--judge` with a local Ollama model that has a larger context window.
-# Make the model first (see docs/details.md, "Raise Ollama's context size"):
+# Needs the model "qwen3-judge" made from the Modelfile in the README
+# ("With a model"):
 #   ollama pull qwen3:4b-instruct
-#   ollama create qwen3-4b-instruct-16k -f Modelfile
+#   printf 'FROM qwen3:4b-instruct\nPARAMETER num_ctx 8192\n' > Modelfile
+#   ollama create qwen3-judge -f Modelfile
 # then: speakeval run LOG --judge --config examples/judge.toml
 
 [llm]
 base_url = "http://localhost:11434/v1"
-model = "qwen3-4b-instruct-16k"
-context_tokens = 16384   # must match num_ctx of the model above
+model = "qwen3-judge"
+context_tokens = 8192    # must match num_ctx of the model above
 
 [judge]
 max_turns = 100          # judge a seeded sample of turns; remove to judge all

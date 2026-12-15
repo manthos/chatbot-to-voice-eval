@@ -61,15 +61,22 @@ message per line: `conversation_id`, `role` (`user` or `assistant`), `text`, and
 ## With a model (optional)
 
 The judges and `guard-check` can use a model; by default a local one, and nothing leaves your machine.
+Install [Ollama](https://ollama.com) and make sure it is running (`ollama serve`, or the background
+service most installs start; check with `curl http://localhost:11434/api/version`). Then:
 
 ```bash
-# install Ollama (https://ollama.com), then:
 ollama pull qwen3:4b-instruct
-# raise the context window with a Modelfile: see docs/details.md, "Raise Ollama's context size"
+printf 'FROM qwen3:4b-instruct\nPARAMETER num_ctx 8192\n' > Modelfile
+ollama create qwen3-judge -f Modelfile
 uv run speakeval run examples/sample.jsonl --judge --config examples/judge.toml
 ```
 
-Details, the Modelfile and the config keys are in [docs/details.md](docs/details.md#judges---judge-off-by-default).
+- The conciseness prompt needs more than Ollama's default context window, so the larger one (the Modelfile) matters.
+- The first call is slow while the model loads.
+- On a CPU, a few answers take minutes, not seconds.
+- `qwen3:4b` always thinks, so use the instruct tag.
+
+Details and the config keys are in [docs/details.md](docs/details.md#judges---judge-off-by-default).
 
 ## Privacy and your data
 
