@@ -145,6 +145,8 @@ clean fix.
 
 ![Flagged share before and after on 30 held-out questions](docs/images/before-after.png)
 
+On synthetic pairs the model check catches what the rules miss (names, places, directions); see the [limits](docs/limits.md#rules-and-model-on-synthetic-pairs) for how far that can be trusted.
+
 ## What the demo found
 
 `examples/support/` holds an invented knowledge base, a plain text-chat support prompt and 30

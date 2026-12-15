@@ -73,6 +73,22 @@ guard, and the vocabulary of the closing-offer rule fits those answers better th
 false alarms seen there were left alone. New held-out questions are needed for an independent
 test.
 
+### Rules and model on synthetic pairs
+
+| view | false alarms | misses | failed checks |
+|---|---|---|---|
+| rules only | 0/24 | 7/28 | 0 |
+| model alone | 0/24 | 1/27 | 1 |
+| rules + model | 0/24 | 0/28 | 0 |
+
+- One model (qwen3-judge, a 4B model served by Ollama), one run, 52 synthetic pairs written
+  alongside the rules and used to develop the guard. This is a development set, not an
+  independent measurement.
+- The rules miss names, places, directions, items, plain reversals and dropped steps; the model
+  covers these on these pairs.
+- No real conversations and no human review.
+- Neither view checks an answer against a source: both answers can be wrong in the same way.
+
 ## Interruption robustness
 
 `interruption_robustness` reads the last user question. A condition that only restates the
