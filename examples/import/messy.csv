@@ -1,0 +1,9 @@
+﻿Ticket;Speaker;Message;Sent at
+T-1;Customer;"Can you resend the invoice,
+please?";2026-01-05 09:00
+T-1;Agent;"Sure. I sent ""invoice-7"" to jane.doe@example.com; it is **paid**.";2026-01-05 09:02
+T-1;System;ticket tagged;2026-01-05 09:02
+
+T-2;Customer;Hello;2026-01-05 10:00
+T-2;Agent;;2026-01-05 10:00
+T-2;Agent;Hi! How can I help? Call 555-010-0199 if urgent.;2026-01-05 10:01

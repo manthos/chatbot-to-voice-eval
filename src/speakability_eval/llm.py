@@ -159,22 +159,42 @@ _TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9][A-Za-z0-9_-]*(?![\w-])")
 _DATE_TOKEN = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{1,2})?")
 
 
-def _redact_phone(m: re.Match[str]) -> str:
+def _redact_phone(m: re.Match[str], counts: dict[str, int] | None = None) -> str:
     digits = sum(c.isdigit() for c in m.group())
     if scoring.REDACT_PHONE_MIN_DIGITS <= digits <= scoring.REDACT_PHONE_MAX_DIGITS:
+        if counts is not None:
+            counts["phone"] += 1
         return "[phone]"
     return m.group()
 
 
-def _redact_token(m: re.Match[str]) -> str:
+def _redact_token(m: re.Match[str], counts: dict[str, int] | None = None) -> str:
     tok = m.group()
     if _DATE_TOKEN.fullmatch(tok):
         return tok
     if tok.isdigit():
-        return "[id]" if len(tok) >= scoring.REDACT_DIGITS_MIN else tok
-    if len(tok) >= scoring.REDACT_ID_MIN_CHARS and any(c.isdigit() for c in tok):
-        return "[id]"
-    return tok
+        found = len(tok) >= scoring.REDACT_DIGITS_MIN
+    else:
+        found = len(tok) >= scoring.REDACT_ID_MIN_CHARS and any(c.isdigit() for c in tok)
+    if not found:
+        return tok
+    if counts is not None:
+        counts["id"] += 1
+    return "[id]"
+
+
+def redact_counted(text: str) -> tuple[str, dict[str, int]]:
+    """`redact`, also returning how many emails, phone numbers and identifiers it replaced."""
+    counts = {"email": 0, "phone": 0, "id": 0}
+
+    def email(_: re.Match[str]) -> str:
+        counts["email"] += 1
+        return "[email]"
+
+    text = _EMAIL.sub(email, text)
+    text = _PHONE.sub(lambda m: _redact_phone(m, counts), text)
+    text = _TOKEN.sub(lambda m: _redact_token(m, counts), text)
+    return text, counts
 
 
 def redact(text: str) -> str:
@@ -183,9 +203,7 @@ def redact(text: str) -> str:
     Heuristic and English-centric: it errs towards removing too much, and it can miss
     unusual formats. It is applied only when the endpoint is not local.
     """
-    text = _EMAIL.sub("[email]", text)
-    text = _PHONE.sub(_redact_phone, text)
-    return _TOKEN.sub(_redact_token, text)
+    return redact_counted(text)[0]
 
 
 # --- reply parsing -------------------------------------------------------------------------

@@ -1,0 +1,40 @@
+[
+  {
+    "id": "order-7",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful shop assistant."
+      },
+      {
+        "role": "user",
+        "content": "Can I return an opened box?"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes, within 30 days, but only if it is unused. See https://shop.example.com/returns for the form."
+      },
+      {
+        "role": "user",
+        "content": "How long does the refund take?"
+      },
+      {
+        "role": "assistant",
+        "content": "**Refunds** take 5-7 business days after we receive the parcel."
+      }
+    ]
+  },
+  {
+    "id": "order-8",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Do you ship to Norway?"
+      },
+      {
+        "role": "assistant",
+        "content": "Yes. Delivery to Norway takes about 6 days and costs $12.50."
+      }
+    ]
+  }
+]

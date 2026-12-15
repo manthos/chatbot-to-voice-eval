@@ -1,0 +1,16 @@
+Support chat export, copied from the helpdesk on 2026-01-05
+
+**Customer:** Hi, can I change my email to jane.doe@example.com?
+**Agent:** Yes. Go to **Settings > Profile** and choose *Edit*:
+- Click Edit
+- Type the new address
+We will send a confirmation to the new address.
+Customer: and my phone is 555-010-0199, is that ok?
+Agent: Yes, that works.
+
+[09:15] Human: What are your opening hours?
+[09:15] AI: We open at 9am and close at 5:30pm, Monday to Friday.
+System: conversation closed
+
+Q: Which cards do you take?
+A: Visa and Mastercard. For the test card 4111 1111 1111 1111 use any date.

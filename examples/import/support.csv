@@ -1,0 +1,5 @@
+conversation_id,role,text
+c1,user,What time do you open?
+c1,assistant,We open at 9am Monday to Friday.
+c2,user,Is parking free?
+c2,assistant,"Yes, for the first two hours."

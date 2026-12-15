@@ -1,0 +1,4 @@
+{"conversation_id": "w-1", "role": "user", "text": "What time do you open?"}
+{"conversation_id": "w-1", "role": "assistant", "text": "We open at 9am, Monday to Friday."}
+{"conversation_id": "w-2", "role": "user", "text": "Is parking free?"}
+{"conversation_id": "w-2", "role": "assistant", "text": "Yes, for the first two hours."}

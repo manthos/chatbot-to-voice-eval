@@ -4,7 +4,7 @@
 chatbot-to-voice-eval is an offline CLI that scores saved chatbot or text-agent answers for
 speakability before the agent becomes a voice agent: log in; scores, report and a suggested
 voice-prompt addendum out. It also compares a log before and after a change to the agent, with a
-check that the facts survived. Offline means no network by default: only `run --judge`, `compare --judge`, `replay` and
+check that the facts survived. `import` converts logs from other formats first. Offline means no network by default: only `run --judge`, `compare --judge`, `replay` and
 `guard-check` (unless `--rules-only`) talk to a model, a local one unless `--allow-remote` is given. It complements
 live voice-agent benchmarks such as EVA-Bench, and no endorsement by or affiliation with any
 benchmark or its authors is implied.
@@ -29,6 +29,11 @@ uv sync                                  # setup (uses .python-version)
 uv run pytest                            # test
 uv run ruff check .                      # lint
 uv run ruff format .                     # format
+uv run speakeval import INPUT --out FILE.jsonl
+                                         # convert an OpenAI-style export, a User:/Assistant:
+                                         # transcript or a CSV to the canonical JSONL (offline);
+                                         # --format auto|openai|transcript|csv|jsonl, --col-* (csv),
+                                         # --redact, --sample N --seed S
 uv run speakeval validate FILE.jsonl     # validate a log (built)
 uv run speakeval run FILE.jsonl          # score a log with rule and simulation metrics (built)
 uv run speakeval run FILE.jsonl --config run.toml --out reports/run.json
@@ -76,8 +81,13 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   parsing, per-prefix memo, run counts); `_conversation_judge.py` holds the base class and
   sampling for the two conversation judges, which are `conciseness_judge` and
   `speakability_judge` (kind `judge`)
+- `src/speakability_eval/importer.py`: `import`: the four readers (`parse_json` for `openai` and
+  `jsonl`, `parse_transcript`, `parse_csv`), `detect`, `convert` (skip, count, ids, sample,
+  redact, write; returns the lines and an `ImportResult`), `import_file`, `Redactor`,
+  `format_result`
 - `src/speakability_eval/llm.py`: the one client for OpenAI-compatible chat endpoints (config,
-  local/remote check, redaction, retries, call cap, disk cache, tolerant JSON parsing, plain-text
+  local/remote check, redaction (`redact`, and `redact_counted` with a count per kind, which
+  `import --redact` reuses), retries, call cap, disk cache, tolerant JSON parsing, plain-text
   replies (`complete_text`), failure reasons, prompt-token check)
 - `src/speakability_eval/scoring.py`: every scoring constant and run default, in one place
 - `src/speakability_eval/turns.py`: merges assistant messages into turns, attaches user context
@@ -103,6 +113,9 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   `footnote_lines` from a compare report (no plotting library needed), `render` (matplotlib,
   imported only there)
 - `src/speakability_eval/cli.py`: `speakeval` entry point
+- `tests/test_importer.py`: `import`: each format, role variants, content parts, transcript
+  separators, CSV quoting, CRLF, unicode, empty file, ids, sampling, redaction, the command, and
+  every file of `examples/import/` imported, validated and run
 - `tests/`: schema, registry, template, turn, metric, paired-example, config and run tests
   (each rule metric has its own file, with false-positive traps and evidence-offset checks);
   the dummy metric lives only here. `test_llm.py` drives the real client with a scripted
@@ -120,6 +133,9 @@ The whole before and after experiment on real answers is in `docs/before-after-d
 - `examples/sample.jsonl`: synthetic log; `examples/before.jsonl` and `examples/after.jsonl`: the
   same conversations before and after a change (one fixed turn, one newly flagged, one planted
   fact change, one equivalent rewrite) for `compare`
+- `examples/import/`: synthetic input for `import`, a clean and a messy file for each format
+  (`openai-chat.json`, `openai-messy.jsonl`, `flat.jsonl`, `flat-messy.jsonl`, `transcript.txt`,
+  `transcript-messy.txt`, `support.csv`, `messy.csv`); the personal data in them is invented
 - `examples/support/`: the demo scenario: `system.txt` (a plain text-chat support agent),
   `knowledge.txt` (one invented knowledge base), `dev.jsonl` and `heldout.jsonl` (30 questions
   each, in the `export-replay` format)
@@ -130,6 +146,9 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   compare, guard). Keep every README command runnable offline on `examples/`
 - `docs/images/before-after.png`: the chart of the held-out demo, a copy of `runs/chart.png`
   (`runs/` is ignored, `docs/images/` is tracked); regenerate it when `chart` changes
+- `CONTRIBUTING.md`: tests, trying the tool on one's own logs, contributing a log without private
+  data, adding a metric; `.github/workflows/ci.yml`: ruff and pytest with uv on push and pull
+  request (Python 3.11 and 3.12, no secrets, no model calls)
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
 - `docs/before-after-demo.md`: the exact commands for the experiment on real answers
 - `docs/limits.md`: "What the score does not capture": correctness against a source, dropped or
@@ -137,6 +156,74 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   human validation, text simulation only, English only; says the guard was adjusted after the
   held-out results were seen
 - `THIRD_PARTY_NOTICES`, `LICENSE`
+
+## `import`
+- `speakeval import INPUT --out FILE [--format auto|openai|transcript|csv|jsonl] [--col-conversation
+  NAME] [--col-role NAME] [--col-text NAME] [--col-timestamp NAME] [--redact] [--sample N [--seed
+  S]]`. Offline: no client is built and nothing is sent. Exit 0 on success, 2 on bad input (an
+  `ImportFormatError`: file, then `line N`, `row N` or `item N, message M`, then what was expected;
+  an unreadable or non-UTF-8 file; an empty file; nothing left to import; `--out` the same file as
+  the input; `--seed` without `--sample`; `--col-*` with a format other than csv). The output
+  passes `validate`: `convert` checks its own lines with `schema.iter_messages` before returning.
+- Formats. `openai` (`parse_json`): a JSON value or JSONL; items are messages (an object with a
+  role key: `role`, `from`, `speaker`, `author`, `sender`), conversations (an object with
+  `messages`, or `conversations` holding messages (ShareGPT) or conversations, or a list of
+  messages). Flat messages group by `conversation_id`/`conversation`/`session_id`/`chat_id`/
+  `thread_id`, and without one form a single conversation. Text is `content`, `text`, `value`,
+  `message` or `body`; a content list keeps text parts (`text`, `input_text`, `output_text`, bare
+  strings, `{"value": ...}`, nested lists), joined by a newline, and counts the others
+  (`non_text_parts`). `jsonl` (flat reader): one message object per line, also keeps `timestamp`,
+  `language` and valid `elements`; a conversation or a JSON document is an error pointing to
+  `openai`. `transcript` and `csv` as below. Auto-detection (`detect`): JSON first (flat lines with
+  `text` or `conversation_id` are `jsonl`, anything else JSON is `openai`), then a CSV header with a
+  role and a text column, then label lines; a failure names the first thing that was tried (a JSON
+  error when the input looks like JSON). With `--col-*` and no `--format` the format is csv. The
+  result says whether the format was detected or chosen.
+- Roles (`map_role`): user (human, customer, client, caller, visitor, end user), assistant (ai, bot,
+  agent, model, chatbot, gpt, claude, ...), and the skipped system, developer, tool (also function).
+  Unknown role: error, never a guess. Skipped messages are counted by role (`skipped`) and messages
+  with empty or blank text by role (`empty`), for the whole input, whatever `--sample` keeps. A
+  conversation with nothing left is dropped and counted. Text is otherwise kept as it is: markup
+  stays; only CRLF and CR become LF and a lone surrogate becomes U+FFFD.
+- Transcripts (`parse_transcript`): a message starts at a line with a known label (`_LABEL_BY_WORD`:
+  fewer words than the role words, because "Model:" or "Support:" often open a line inside an
+  answer; adds Q and A), optionally bold and after a `[time]` kept as `timestamp`; the closing bold
+  marker is eaten after the colon only when the label opened with one, so "Bot: **bold**" keeps its
+  bold. A conversation boundary is only taken where the next line is a label and everything
+  between is blank lines and rules: a `---`/`===`/`***`/`___` line, two or more blank lines, or
+  one blank line when the file has no rule and some paragraph holds two labels (a conversation per
+  paragraph). Rules and blank lines in a code fence do not count; a label line ends a fence
+  assumption (an unbalanced fence cannot swallow the file), so a label-like line inside a fence is
+  still a label. Text before the first label is ignored and counted. The detail line says which
+  separator was used. It is a guess from layout; a multi-paragraph answer in a file written one
+  conversation per paragraph is split.
+- CSV (`parse_csv`): `csv` module over the text with `newline=""` (quoted newlines, quotes, CRLF);
+  delimiter from the header line (`,` `;` tab `|`, the one giving the most columns). Column names
+  in `_CSV_NAMES` (a bare `id` is not a conversation column: it may identify the message), or
+  `--col-*` by exact header, by name ignoring case, spaces and hyphens, or by 1-based number. No
+  conversation column: one conversation and a warning. An empty conversation cell, an unknown role
+  and a row too short for the columns are errors that name `row N` (spreadsheet numbering, header
+  is row 1, `(line L)` added when a quoted newline makes them differ). Blank rows are skipped.
+- Ids: kept when the input has one (numbers become strings; a blank one counts as missing); a repeat
+  gets `-2`, `-3` and a warning; missing ones are `conv-NNNN` (`scoring.IMPORT_ID_PREFIX`, at least
+  4 digits) numbered by the conversation's position in the input, counting dropped ones, so they
+  are stable across runs and across `--sample`. A generated id never equals an explicit one.
+- `--sample N`: conversations kept after dropping the empty ones, ranked by SHA-256 of seed, `\0`
+  and the final conversation id (seed default `scoring.IMPORT_DEFAULT_SEED`, 0), the first N kept,
+  written in input order: independent of Python version and of input order.
+- `--redact` (`Redactor`): card-like numbers first (13 to 19 digits in one run, or 4-4-4-4(-n) or
+  4-6-5 groups split by one space or hyphen; no checksum, so a long number that is not a card can
+  go; groups of four keep ISO dates and number lists safe), then `llm.redact_counted` (emails,
+  phone numbers, identifiers), the same code `--allow-remote` uses, so the placeholders are
+  `[email]`, `[phone]`, `[id]` and `[card]`. Applied to the text and to every string in `elements`,
+  after sampling, before writing. A conversation id that redaction would change is replaced by a
+  generated one (`ids_replaced`). Counts per kind are printed. `llm.redact`'s output is unchanged
+  by this (a test compares it with `redact_counted`). The console and the docs say it is heuristic
+  and not a privacy guarantee (`importer.REDACT_NOTICE`).
+- Warnings (never errors): assistant-only export (no user message anywhere: `interruption_robustness`
+  and `compare` need the user text), conversations without a user message, no assistant message,
+  non-text parts dropped, transcript lines outside any message, repeated ids, a CSV without a
+  conversation column.
 
 ## JSONL schema
 One JSON object per line; blank lines are skipped. Unknown fields are rejected.
@@ -704,6 +791,14 @@ prompts the server cuts.
 - English only in v1: the vendored prompts are English-first; `language_guidance` stays empty.
 - Rules before LLM: cheap, deterministic, explainable checks come first; judges refine.
 - No human labels: none are collected or assumed in v1.
+- `import` is a separate command and not a reader inside `run`: every other command keeps one
+  validated input, and the conversion (what was skipped, which ids were made up, what was
+  redacted) is reported once, where the user can read it, instead of on every run.
+- `import` reuses `llm.redact` through `redact_counted` rather than a second redactor, so the
+  remote path and the import path cannot drift apart; the card rule is import-only because adding
+  it to the remote path would change what existing runs send and the cache keys.
+- An unknown role is an error, not a skipped message: a log silently losing a speaker would be
+  scored as if the conversation were whole.
 - Judge templates take plain text with an empty interruption reference.
 - Default model `qwen3:4b-instruct`: plain `qwen3:4b` always thinks, which costs tokens and,
   within an output limit, can leave an empty reply. Thinking output is still tolerated.
@@ -833,6 +928,15 @@ prompts the server cuts.
   causal claim; the full reference lives in `docs/details.md`.
 - `chart` reads the answering model from the replay settings files instead of the compare
   report: `compare` reads logs only and cannot know it.
+
+- `import` reads only what the three formats say: it does not know a vendor's export layout
+  beyond the shapes listed (no ChatGPT `mapping` export, no wide CSV with one column per speaker),
+  and a text label outside `_LABEL_BY_WORD` is not a label. Conversation boundaries in a
+  transcript are a guess from layout. Redaction is heuristic and not a privacy guarantee (see
+  `--redact`); it does not touch names, addresses or free-text details, and it has no card
+  checksum. Content parts other than text are dropped, and a message that was only an image is
+  counted as empty. Tool calls and results are skipped, so a turn that was only a tool call
+  is absent. The `jsonl` reader drops fields it does not know. English role words only.
 
 ## Open questions
 - Which model should run the judges? (`qwen3:4b-instruct` on a local Ollama is the default,

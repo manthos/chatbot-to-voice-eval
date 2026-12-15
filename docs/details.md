@@ -220,7 +220,81 @@ after log.
 ## Log format
 
 One JSON message per line: `conversation_id`, `role` (`user` or `assistant`),
-`text`; optional `timestamp`, `language`, `elements`. See `examples/sample.jsonl`.
+`text`; optional `timestamp`, `language`, `elements`. See `examples/sample.jsonl`. A log in
+another format is converted with `speakeval import` (next section).
+
+## Importing a log
+
+```bash
+uv run speakeval import INPUT --out FILE.jsonl [--format auto|openai|transcript|csv|jsonl]
+    [--col-conversation NAME] [--col-role NAME] [--col-text NAME] [--col-timestamp NAME]
+    [--redact] [--sample N [--seed S]]
+```
+
+It is offline and deterministic. The output passes `speakeval validate`. Exit 0 on success, 2 on
+bad input; an error names the file and the line, row or item, and what was expected. The file
+must be UTF-8 (a byte order mark is fine), and may use LF, CRLF or CR line ends.
+
+| Format | Reads |
+| --- | --- |
+| `openai` | A JSON array of messages (one conversation), an object with `"messages"`, an array of such objects, or JSONL of any of these (one conversation, one list of messages or one message per line). Roles `user`, `assistant`, `system`, `tool`, `developer`; `content` as a string or a list of parts (text parts are kept, images and calls dropped and counted). A `"conversations"` list of messages (ShareGPT's `from`/`value`) also works. |
+| `jsonl` | One message object per line, grouped by a conversation id field. Keeps `timestamp`, `language` and `elements`; other fields are dropped. |
+| `transcript` | Plain text with `User:` / `Assistant:` style labels. |
+| `csv` | One message per row, with a header row. |
+
+`--format auto` (the default) decides from the content and prints which format it found. With
+`--col-*` and no `--format`, the format is `csv`.
+
+Roles. `human`, `customer`, `client`, `caller`, `visitor` are the user; `ai`, `bot`, `agent`,
+`model`, `chatbot` are the assistant. `system`, `developer` and `tool` (also `function`) messages are
+left out and counted; so are messages with empty text. A role the importer does not know is an
+error, not a guess. Parts of one message are joined with a newline.
+
+Transcripts. A line that starts with a known label starts a message (`User`, `Human`,
+`Customer`, `Client`, `Q`; `Assistant`, `AI`, `Bot`, `Agent`, `A`; `System`, `Tool`), in any
+case, plain or in bold, optionally after a `[10:32]` time (kept as the timestamp). Other
+`Word:` lines are part of the message, as are the lines and blank lines after a label. Text
+before the first label is ignored and counted. Conversations are separated by a line of three
+or more `-`, `=`, `*` or `_`, or by two or more blank lines (a rule inside an answer, followed by
+more text, is not a separator); when the file has no such rule and writes each conversation on
+consecutive lines (a paragraph with two labels in it), one blank line separates them. Rules
+and blank lines inside a code fence are not separators. This is a guess from layout: when a
+conversation is split in the wrong place, put a `---` line between conversations.
+
+CSV. The delimiter (`,` `;` tab or `|`) is read from the header. Columns are found by their
+usual names: conversation (`conversation_id`, `session_id`, `chat_id`, `thread_id`, `ticket`,
+...), role (`role`, `speaker`, `sender`, `author`, `from`), text (`text`, `content`, `message`,
+`body`, `utterance`) and timestamp (`timestamp`, `time`, `created_at`, `sent_at`, ...). A bare `id` is not taken as a
+conversation id (it may identify the message). `--col-*` names a column by its header or its
+1-based number. Without a conversation column every row is one conversation (a warning says so);
+an empty conversation cell is an error. Quoted fields may hold newlines, quotes and
+delimiters.
+
+Ids. A conversation without an id gets `conv-0001`, numbered by its position in the input, so
+the ids are the same on every run and with or without `--sample`. An id used by two
+conversations gets a numeric suffix (a warning says so).
+
+Text is kept as it is: HTML and markdown stay, because the metrics read them. Only line ends are
+normalised to LF, and an unpaired surrogate becomes U+FFFD.
+
+Warnings, printed with the summary and never an error: an assistant-only export (no user
+messages: `interruption_robustness` needs the user text and `compare` pairs turns on it), some
+conversations with no user message, no assistant message, content parts dropped, transcript
+lines outside any message, repeated ids.
+
+`--sample N` keeps at most N conversations, chosen by a hash of `--seed` (default 0) and the
+conversation id, so the same input, N and seed give the same ones, whatever the input order;
+they are written in input order. The skipped and empty counts describe the whole input.
+
+`--redact` replaces emails, phone numbers, identifiers of 12 or more characters with a digit (or 9
+or more digits) and card-like numbers (13 to 19 digits, in one run or in groups of four) with
+`[email]`, `[phone]`, `[id]` and `[card]`, in the message text and in `elements`, before anything is
+written, and prints a count per kind. A conversation id that holds one of these is replaced by a
+generated one. It is the redaction `--allow-remote` applies before text goes to a remote model
+(`llm.redact`), plus the card rule. **It is heuristic and not a privacy guarantee.** It
+errs towards removing too much, yet it misses names, addresses, order details, unusual number
+formats and anything said in words, and it has no checksum for cards. Read the output before
+you share it.
 
 ## Licence
 

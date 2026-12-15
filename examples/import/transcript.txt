@@ -1,0 +1,9 @@
+User: Can I return an opened box?
+Assistant: Yes, within 30 days, but only if it is unused.
+User: How long does the refund take?
+Assistant: Refunds take 5-7 business days after we receive the parcel.
+
+---
+
+User: Do you ship to Norway?
+Assistant: Yes. Delivery takes about 6 days.

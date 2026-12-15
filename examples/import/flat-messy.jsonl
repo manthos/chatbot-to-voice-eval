@@ -1,0 +1,7 @@
+{"session_id": 41, "role": "Customer", "text": "Where is my invoice?", "timestamp": "2026-01-05T09:00:00Z"}
+{"session_id": 41, "role": "Agent", "text": "It was sent to jane.doe@example.com yesterday.", "language": "en", "elements": [{"type": "link", "url": "https://billing.example.com/inv/20260104"}]}
+
+{"session_id": 41, "role": "system", "text": "escalated"}
+{"session_id": 42, "role": "human", "text": "Thanks"}
+{"session_id": 42, "role": "assistant", "text": ""}
+{"session_id": 42, "role": "assistant", "text": "You're welcome! 😊 Anything else?"}

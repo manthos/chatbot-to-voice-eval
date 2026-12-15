@@ -179,6 +179,16 @@ REDACT_ID_MIN_CHARS = 12  # a token with a digit this long is an identifier
 REDACT_DIGITS_MIN = 9  # a bare digit run this long is an identifier
 REDACT_PHONE_MIN_DIGITS = 7
 REDACT_PHONE_MAX_DIGITS = 15
+# `import --redact` also replaces card-like numbers: this many digits, in one run or in groups
+# split by single spaces or hyphens. No checksum is tried, so some other long numbers go too.
+REDACT_CARD_MIN_DIGITS = 13
+REDACT_CARD_MAX_DIGITS = 19
+
+# `import`: converting a log from another format. Conversations are sampled by a hash of the
+# seed and the conversation's position, so the same input, count and seed give the same ones.
+IMPORT_DEFAULT_SEED = 0
+IMPORT_ID_PREFIX = "conv-"  # generated conversation ids: conv-0001, numbered by input position
+IMPORT_ID_MIN_DIGITS = 4
 
 # Conversation judges (`run --judge`): conciseness_judge and speakability_judge use the vendored
 # prompts unchanged, one conversation per call, split when it does not fit the context window.

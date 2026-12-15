@@ -22,7 +22,7 @@ You have a text agent that works, and now you want it to talk. Adding speech on 
 | "Your appointment is on 05/01/2026 at 14:30." | May 1 or January 5? The voice has to pick one |
 | Half a minute of detail in reply to a simple question | A listener cannot skim |
 
-Run this tool on your saved answers for a first look at how ready they are for voice: which answers to worry about, why, and which lines to try adding to your system prompt. Then compare before and after, including whether facts changed along the way. It is a starting point, not a replacement for testing with real voice and real listeners. Today it reads its own JSONL format only.
+Run this tool on your saved answers for a first look at how ready they are for voice: which answers to worry about, why, and which lines to try adding to your system prompt. Then compare before and after, including whether facts changed along the way. It is a starting point, not a replacement for testing with real voice and real listeners. It reads its own JSONL format, and `speakeval import` converts an OpenAI-style export, a plain-text transcript or a CSV into it (see [Your own logs](#your-own-logs)).
 
 ## Install
 
@@ -52,6 +52,31 @@ uv run speakeval chart reports/cmp.json --out reports/chart.png --answering-mode
 `reports/addendum.txt` holds the suggested lines to add to a voice prompt. A log is JSONL, one
 message per line: `conversation_id`, `role` (`user` or `assistant`), `text`, and optionally
 `timestamp`, `language`, `elements`.
+
+## Your own logs
+
+`speakeval import` converts a log from another format to the JSONL the other commands read. It
+runs offline, works out the format from the content and says which one it found. System, developer
+and tool messages and messages with no text are left out and counted; HTML and markdown in the
+text are kept, since the metrics read them.
+
+```bash
+# OpenAI-style messages: a JSON array, an object with "messages", or JSONL of either
+uv run speakeval import examples/import/openai-chat.json --out reports/chat.jsonl
+# a plain-text transcript: "User:" / "Assistant:" lines, conversations split by --- or blank lines
+uv run speakeval import examples/import/transcript.txt --out reports/transcript.jsonl
+# a CSV with one message per row (columns found by name, or --col-conversation/--col-role/--col-text)
+uv run speakeval import examples/import/support.csv --out reports/support.jsonl
+uv run speakeval validate reports/support.jsonl
+uv run speakeval run reports/support.jsonl
+```
+
+`examples/import/` also has a messy file for each format. Add `--redact` to replace emails, phone
+numbers, long identifiers and card-like numbers before writing (with a count of each), and
+`--sample 20 --seed 1` to keep 20 conversations. **Redaction is heuristic and not a privacy
+guarantee: read the output before you share it.** See [CONTRIBUTING.md](CONTRIBUTING.md) for
+sharing a log without private data, and [docs/details.md](docs/details.md#importing-a-log) for
+the rules.
 
 ## Metrics
 

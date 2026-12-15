@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 
-from . import __version__
+from . import __version__, scoring
 from .addendum import write_addendum
 from .answers import (
     QuestionError,
@@ -22,6 +22,8 @@ from .compare import PairingError, compare_messages, format_comparison
 from .config import ConfigError, load_config
 from .guard_check import build_pairs, format_check, nothing_checked, run_check
 from .guard_judge import FactCheckJudge
+from .importer import FORMATS, ImportFormatError, import_file
+from .importer import format_result as format_import
 from .llm import LLMError, make_client
 from .replay import format_replay, replay_rows
 from .runner import format_summary, run_messages
@@ -181,6 +183,40 @@ def _guard_check(args: argparse.Namespace) -> int:
     return 2 if nothing_checked(report) else 0
 
 
+def _import(args: argparse.Namespace) -> int:
+    if args.seed is not None and args.sample is None:
+        print("speakeval import: --seed needs --sample", file=sys.stderr)
+        return 2
+    cols = {
+        "conversation": args.col_conversation,
+        "role": args.col_role,
+        "text": args.col_text,
+        "timestamp": args.col_timestamp,
+    }
+    try:
+        result = import_file(
+            args.input,
+            args.out,
+            fmt=args.format,
+            cols=cols,
+            redact=args.redact,
+            sample=args.sample,
+            seed=scoring.IMPORT_DEFAULT_SEED if args.seed is None else args.seed,
+        )
+    except ImportFormatError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(
+            f"cannot {'write' if exc.filename == args.out else 'read'} "
+            f"{exc.filename or args.input}: {exc.strerror}",
+            file=sys.stderr,
+        )
+        return 2
+    print(format_import(result, args.input, args.out))
+    return 0
+
+
 def _read_text(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8") as fh:
@@ -254,6 +290,16 @@ def _chart(args: argparse.Namespace) -> int:
     return 0
 
 
+def _positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number of 1 or more, got {value!r}")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="speakeval", description=__doc__)
     p.add_argument("--version", action="version", version=f"speakeval {__version__}")
@@ -261,6 +307,58 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("validate", help="validate a JSONL log")
     v.add_argument("log")
     v.set_defaults(func=_validate)
+    i = sub.add_parser(
+        "import",
+        help="convert a chat log from another format to the canonical JSONL",
+        description="Reads an OpenAI-style message list (JSON or JSONL), a plain-text transcript "
+        "(User:/Assistant: lines) or a CSV (one message per row) and writes the canonical JSONL "
+        "that validate, run and compare read. System, developer and tool messages and messages "
+        "with no text are left out and counted; markup in the text is kept. Missing conversation "
+        "ids are generated (conv-0001, by position in the input). Exit 0 on success, 2 on bad "
+        "input. Nothing leaves the machine.",
+    )
+    i.add_argument("input", help="the file to convert (UTF-8)")
+    i.add_argument("--out", required=True, metavar="FILE", help="the canonical JSONL to write")
+    i.add_argument(
+        "--format",
+        choices=FORMATS,
+        default="auto",
+        help="auto detects it from the content and says which it found; jsonl is one message "
+        "object per line, openai also reads message arrays and conversations with a "
+        '"messages" list',
+    )
+    for name, what in (
+        ("conversation", "conversation id"),
+        ("role", "role (user/assistant)"),
+        ("text", "message text"),
+        ("timestamp", "timestamp (optional)"),
+    ):
+        i.add_argument(
+            f"--col-{name}",
+            metavar="NAME",
+            help=f"csv: the column holding the {what}, by header name or 1-based number "
+            "(default: found by the usual names)",
+        )
+    i.add_argument(
+        "--redact",
+        action="store_true",
+        help="replace emails, phone numbers, long identifiers and card-like numbers with "
+        "placeholders before writing, and count them. Heuristic, not a privacy guarantee: "
+        "read the output before sharing it",
+    )
+    i.add_argument(
+        "--sample",
+        type=_positive_int,
+        metavar="N",
+        help="keep at most N conversations, chosen by a hash of --seed and the conversation id",
+    )
+    i.add_argument(
+        "--seed",
+        type=int,
+        metavar="S",
+        help=f"seed of --sample (default {scoring.IMPORT_DEFAULT_SEED})",
+    )
+    i.set_defaults(func=_import)
     r = sub.add_parser(
         "run",
         help="score a log with the rule and simulation metrics",
