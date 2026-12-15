@@ -146,8 +146,12 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   compare, guard). Keep every README command runnable offline on `examples/`
 - `docs/images/before-after.png`: the chart of the held-out demo, a copy of `runs/chart.png`
   (`runs/` is ignored, `docs/images/` is tracked); regenerate it when `chart` changes
+- `README.md` also has "Privacy and your data" (local by default, `--allow-remote` and heuristic
+  redaction, reports and cache quote text, sharing a log only via `import --redact`, user
+  responsibility and no warranty); keep it consistent with `import --redact` and the remote rules
+  below
 - `CONTRIBUTING.md`: tests, trying the tool on one's own logs, contributing a log without private
-  data, adding a metric; `.github/workflows/ci.yml`: ruff and pytest with uv on push and pull
+  data (contributors must have the right to share it; points to the README privacy section), adding a metric; `.github/workflows/ci.yml`: ruff and pytest with uv on push and pull
   request (Python 3.11 and 3.12, no secrets, no model calls)
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
 - `docs/before-after-demo.md`: the exact commands for the experiment on real answers

@@ -29,7 +29,8 @@ Keep your logs in `data/private/`, `logs/` or `runs/`: git ignores them.
 ## Contribute a log without sharing private data
 
 A real log helps most when it shows a failure the rules miss. Only share one you own, or are
-allowed to share.
+allowed to share. You are responsible for having the right to share what you submit; see
+[Privacy and your data](README.md#privacy-and-your-data).
 
 1. Convert it with redaction: `uv run speakeval import my-export.json --out shared.jsonl --redact`.
    Add `--sample 20` to share a few conversations rather than all.

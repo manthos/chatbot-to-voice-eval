@@ -53,6 +53,20 @@ uv run speakeval chart reports/cmp.json --out reports/chart.png --answering-mode
 message per line: `conversation_id`, `role` (`user` or `assistant`), `text`, and optionally
 `timestamp`, `language`, `elements`.
 
+## Privacy and your data
+
+By default everything runs on your machine. The tool reads your log files, scores them with rules, and, if you add `--judge`, asks a model served locally (Ollama by default). Nothing is uploaded, and the project does not collect or host anyone's logs.
+
+Three things to know:
+
+- **Remote models.** A judge on a non-local endpoint needs `--allow-remote`. Answers then leave your machine, after heuristic redaction of emails, phone numbers and long identifiers. Redaction is not a privacy guarantee. Use only data you are allowed to send.
+- **Reports and cache.** Reports and the judge cache (`.speakeval-cache/`) quote answer text. Treat them as sensitive and keep them out of git (the default `.gitignore` already does).
+- **Sharing a log** (for an issue, or to help improve the importers): run `speakeval import --redact`, read the output yourself, and share only if you own the data and are allowed to. Redaction misses names and unusual formats. If in doubt, share only the metric scores, which contain no text.
+
+Contributions of real logs are welcome only in this form. The project offers no upload service.
+
+**Responsibility.** You are responsible for the data you run this tool on, for any model or service you send it to, and for complying with the laws, contracts and policies that apply to your logs. The tool is provided "as is" under the Apache-2.0 licence, without warranty. Its scores and redaction are heuristic, and its authors and contributors are not responsible for how it is used, for data you share or send, or for decisions made from its output.
+
 ## Your own logs
 
 `speakeval import` converts a log from another format to the JSONL the other commands read. It
