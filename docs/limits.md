@@ -49,18 +49,31 @@ The guard is a set of English regular-expression rules, not a reader.
   missing: a fee of $40 that becomes the monthly $10 is reported as "$40 is missing", not as a
   change to $10.
 - A fact kept in the answer but moved or attached to something else can pass.
+- Number words are read in plain forms ("twenty-five", "two thousand and six"), not "a couple"
+  or "dozens". `one` alone and ordinals are ignored, a fraction is read only as digits (`1/2`),
+  "pounds" is a weight and not money, and a slash date without a year is read as a fraction.
+  Counts are not compared. Equivalence across systems (km and miles) is recognised only within
+  10%.
+- A negation or condition is matched by shared words, so a flip that keeps one negation
+  elsewhere in the same context can pass, and a rewording can be flagged.
 
 A model check (`compare --judge`) adds suspicion for what the rules cannot read. It is one small
-model's opinion and can invent or miss a change.
+model's opinion, not validated against human reviewers or other models, and it can invent or miss
+a change. The code checks catch invented quotes, links, and values or words that are in the other
+answer; they cannot catch an invented change whose quotes are real and whose words differ (a
+reworded sentence quoted whole). Redaction before `--allow-remote` is as heuristic here as for
+the other judges, and the cache can hold fragments of both answers.
 
 The guard was adjusted after seeing the held-out results. Two kinds of false alarm found there
 were removed: a closing offer or pleasantry ("if you have any other questions", "if you'd like
 help with that") read as a condition, and a value said fewer times than before read as missing.
 No other rule of the guard was changed, and no voice metric, threshold or addendum text. The
-guard's figures on those 30 held-out questions are no longer an independent test of the guard:
-new held-out questions are needed for one.
+guard's figures on those 30 held-out questions are therefore not an independent test of the
+guard, and the vocabulary of the closing-offer rule fits those answers better than others. Other
+false alarms seen there were left alone. New held-out questions are needed for an independent
+test.
 
-## Restated and compound questions
+## Interruption robustness
 
 `interruption_robustness` reads the last user question. A condition that only restates the
 user's premise is recognised by word overlap and only for plain wording; a premise restated in
@@ -69,12 +82,54 @@ message (joined by "and", or without a question mark) are not matched to one exp
 the answer is left unidentified rather than guessed, so a late answer to one of them is not
 charged.
 
+`interruption_robustness` is made of English regular-expression heuristics. Imperative verbs and
+warning, condition and negation words are fixed lists. A far-away warning cannot be tied to its
+step, so the cut is undetermined. Only yes/no answers are checked against later conditions,
+negations and reversals, and with the rules alone many of those cuts stay undetermined. A warning
+or reversal is taken to run to the end of its sentence. The stop lag and the cut points are
+assumptions, not measured listener behaviour.
+
+The restated-condition rule, the agreeing-negation rule after "No", the event dates, the
+several-questions rule and the label rule for names were tuned on the false alarms of one run
+over the demo's dev answers (`examples/support/dev.jsonl` replayed), not on the held-out answers.
+Tests use other wordings, but the rules may still fit that set better than others. Word overlap
+misses a premise restated with other words and irregular forms; "don't" makes a clause a
+warning, not a condition; several questions joined without "and" or a question mark count as
+one; an agreeing negation after "No" is assumed from its position, not its meaning.
+
+## Rule metrics and scoring
+
+The rule metrics are English regular-expression heuristics. Known gaps: a bare `a[1]` reads as a
+citation marker; identifiers are guessed from letter/digit mix (`2024q3-report` is flagged,
+`1234 5678` with a space is not); an enumeration is detected only when it has six or more items of
+three words or fewer; visual wording is a fixed phrase list.
+
+`numbers_dates_units` reads any `digits-digits` as a range (so a score such as `3-2` is flagged),
+flags `05/01/2026` however it is meant, recognises single-letter units only when glued to the
+number (`5m`, not `5 m`), and ignores ambiguous words such as `5 in`.
+
+Penalties do not scale with answer length, so one emoji costs the same in 10 words as in 200. The
+turn mean is diluted by metrics that did not fire, which is why it decides nothing; the
+per-metric threshold (0.75 by default) is a judgement call.
+
+Spoken-word counts and seconds are an estimate: no pronunciation, pauses, abbreviations read as
+words, or language other than English. Sentence splitting is a regex and knows only a few
+abbreviations.
+
 ## No human validation
 
 No listening study was run. The thresholds and the penalties were chosen by inspection. The judge ratings are one small model's reading of prompts written for live voice
 agents, not comparable across models, and the wrong-takeaway and fact-check models are not
 validated against people. A flagged share is a count of rule hits, not a measure of how well
 listeners understand.
+
+The vendored judge prompts assume voice framing, tool entries and interruption tags (see
+[prompt-notes.md](prompt-notes.md)), and the turn layout fed to them is this project's choice,
+not upstream's. The truncation check is a heuristic on the server's token count, and a split or
+sampled conversation shows the model fewer turns than the prompt assumes. The wrong-takeaway
+judge is one small model's opinion at temperature 0, and its severity is the model's. Redaction
+is heuristic, so `--allow-remote` can still send identifying text it did not recognise, and the
+cache can hold fragments of judged answers.
 
 ## Text simulation only
 
@@ -84,6 +139,28 @@ seconds are words over an assumed speaking rate, with no pauses or pronunciation
 answers each question alone with a plain model, not the user's own agent, so the demo's answers
 are that model's, and one replay on each side cannot separate a change of the agent from the
 model's own variation.
+
+`compare` pairs by position and user text only. If the after agent answers with a different
+number of messages per turn, or a later user message depended on an earlier answer, pairs can
+drift or be unmatched; the report lists them but cannot repair them. One run per side cannot tell
+a change of the agent from the model's own variation.
+
+`replay` answers each question alone (plus the history of its own conversation) at temperature 0
+with one model. The addendum is given to it as text; whether a voice stack follows the same lines
+is not tested. With 30 paired turns a share moves in steps of about 3 points. `--allow-remote`
+redacts the system message and the knowledge base as well, so a knowledge base with emails or
+phone numbers would reach the model as placeholders.
+
+## Importing logs
+
+`import` reads only what its three formats say. It does not know a vendor's export layout beyond
+the shapes listed in [design.md](design.md#import) (no ChatGPT `mapping` export, no wide CSV with
+one column per speaker), and a text label outside its label list is not a label. Conversation
+boundaries in a transcript are a guess from layout. Redaction is heuristic and not a privacy
+guarantee: it does not touch names, addresses or free-text details, and it has no card checksum.
+Content parts other than text are dropped, and a message that was only an image is counted as
+empty. Tool calls and results are skipped, so a turn that was only a tool call is absent. The
+`jsonl` reader drops fields it does not know. Role words are English only.
 
 ## English only
 

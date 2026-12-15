@@ -54,7 +54,8 @@ A metric is a class with `id`, `version`, `kind` (`rule`, `judge` or `simulation
 2. Put its penalties and thresholds in `src/speakability_eval/scoring.py`.
 3. Write `tests/test_<metric>.py` with false-positive traps and evidence-offset checks, as the
    existing rule metrics do.
-4. Add it to the metrics table in `README.md` and to `CLAUDE.md`.
+4. Add it to the metrics table in `README.md` and to `CLAUDE.md`, and describe it in
+   [docs/design.md](docs/design.md), which holds the design notes for every metric and command.
 
 A metric can also live outside the package: a `.py` file in a user directory, or an entry
 point in the group `speakability_eval.metrics`.

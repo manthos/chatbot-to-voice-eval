@@ -149,9 +149,10 @@ Without the lines, 11 of 30 answers were flagged. With them, 2 were, but for 8 o
 stopped being flagged the guard rules suspect a changed fact (suspected, not confirmed: some are
 real losses, for example a dropped 10-character password minimum, and some are dropped side
 remarks). One example: asked what it would
-cost to cancel with 4 months left on a contract at $10 a month, the first run said $40; the
-second said "it would cost $10". The answer got shorter and easier to say, and the amount was
-wrong.
+cost to cancel with 4 months left on a contract, where the fee is $10 for each remaining
+month, the first run said $40; the second said "it would cost $10". The answer got shorter and
+easier to say, and the amount was wrong. `interruption_robustness` flagged none of these answers
+on either side, so this demo says nothing about it.
 
 This is one run on each side with one small model: it shows no causal effect, the guard's
 rules were adjusted after these results were seen, and 30 turns is few. It is an illustration
@@ -161,7 +162,8 @@ of why the guard exists, not a measurement of the addendum. The commands are in
 ## Limits
 
 The scores say how an answer reads when spoken; they do not check it against a source, and
-they are not validated against human listeners. See [docs/limits.md](docs/limits.md).
+they are not validated against human listeners. See [docs/limits.md](docs/limits.md). How the
+scoring, the guard and the commands work, and why, is in [docs/design.md](docs/design.md).
 
 ## Credits and related work
 
