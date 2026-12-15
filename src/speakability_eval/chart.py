@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .answers import read_meta
+from .paths import ensure_parent
 from .scoring import DISCLAIMER
 
 BEFORE_COLOR = "#257de0"  # categorical slots 1 and 2 of a validated light palette
@@ -262,8 +263,9 @@ def render(data: ChartData, out: str | Path) -> None:
     ax.set_yticklabels([f"{r.label}\nn = {r.paired_turns}" for r in data.rows], fontsize=9)
     ax.invert_yaxis()
     step = 20 if longest > 40 else 10
-    ticks = list(range(0, int(-(-longest // step)) * step + 1, step))  # up to the largest bar
-    ax.set_xlim(0, max(longest + 50, ticks[-1]))
+    xmax = longest + 50  # room for the text beside the bars
+    ticks = list(range(0, int(xmax) + 1, step))  # labelled across the whole plotted range
+    ax.set_xlim(0, xmax)
     ax.set_xticks(ticks)
     ax.set_xticklabels([f"{t}%" for t in ticks], fontsize=8.5, color=INK_SECONDARY)
     ax.set_xlabel(
@@ -328,6 +330,7 @@ def render(data: ChartData, out: str | Path) -> None:
     bottom = (1.05 + 0.24 * len(notes) + 0.75) / fig_h
     fig.subplots_adjust(left=0.24, right=0.97, top=1 - 0.85 / fig_h, bottom=bottom)
     try:
+        ensure_parent(out)
         fig.savefig(out, facecolor="white")
     except OSError as exc:
         raise ChartError(f"cannot write {exc.filename or out}: {exc.strerror}") from exc

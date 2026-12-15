@@ -39,8 +39,10 @@ The guard is a set of English regular-expression rules, not a reader.
   app") still counts as a condition, so losing it is reported.
 - Misses: it compares only numbers, times, dates, codes, negations and conditions. A lost or
   invented step, name, place, direction or item, and a yes turned into a no without a negation
-  word, go unseen without `--judge`. `guard-check --rules-only` measures this on synthetic pairs:
-  it reports 0 false alarms and 7 misses out of 28 real changes.
+  word, go unseen without `--judge`. `guard-check --rules-only` runs synthetic pairs and reports
+  7 misses out of 28 real changes. Its "0 false alarms" is a design constraint, enforced by a test
+  on equivalent pairs written alongside the rules, not a measured rate: on real answers the rules
+  do give false alarms (see above).
 - A value present in both answers is neither missing nor new, however many times each says it.
   So one of two mentions of the 24-hour limit can be dropped without a finding. And when a new
   total equals another amount already in the answer, the change shows only as the old total

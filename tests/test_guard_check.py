@@ -222,7 +222,11 @@ def test_a_bad_config_or_output_path_is_exit_2(capsys, tmp_path):
     bad = tmp_path / "bad.toml"
     bad.write_text("[llm]\nnonsense = 1\n", encoding="utf-8")
     assert cli.main(["guard-check", "--rules-only", "--config", str(bad)]) == 2
-    assert cli.main(["guard-check", "--rules-only", "--out", str(tmp_path / "no" / "x.json")]) == 2
+    (tmp_path / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
+    assert (
+        cli.main(["guard-check", "--rules-only", "--out", str(tmp_path / "blocker" / "x.json")])
+        == 2
+    )
     assert "cannot write" in capsys.readouterr().err
 
 

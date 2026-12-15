@@ -1,0 +1,44 @@
+# Every key of the run configuration, commented out at its default value.
+# Uncomment and change what you need, then: speakeval run LOG --config examples/run.toml
+# Unknown sections and keys are errors.
+
+# [run]
+# max_share_flagged = 0.25      # exit 1 when more than this share of turns is flagged
+# worst_turns = 5               # how many worst turns the report lists
+# judges_decide_exit = false    # true: the exit code uses the share flagged with judges
+
+# [spoken_duration]
+# words_per_minute = 150        # speaking rate used to estimate seconds
+# max_turn_seconds = 20         # turns up to this long are not charged
+# max_sentence_words = 30       # longer spoken sentences are flagged
+
+# [interruption_robustness]
+# cut_points = ["sentence", "clause", "list_item", "first_number", "conclusion", "seconds"]
+# seconds = [2, 4, 6, 10]       # cut after this much estimated speech
+# word_boundaries = false       # also cut after every word
+# stop_lag_seconds = 0.8        # words still spoken after the interruption
+
+# [metrics]
+# enabled = ["markup", "structure"]   # default: every rule and simulation metric
+#                                     # (the judge metrics too with --judge)
+
+# [weights]                     # weight in the secondary turn score, default 1.0
+# markup = 2.0
+
+# [thresholds]                  # a turn is flagged when this metric scores under it
+# urls_and_codes = 0.4          # default 0.75 (conciseness_judge: 0.5)
+
+# [judge]                       # only with --judge
+# max_turns = 100               # judge at most this many turns (default: all)
+# seed = 20260101               # picks which turns when max_turns is set
+
+# [llm]                         # only with --judge, replay and guard-check
+# base_url = "http://localhost:11434/v1"
+# model = "qwen3:4b-instruct"
+# api_key_env = "MY_API_KEY"    # NAME of an environment variable; default none
+# reasoning_effort = "none"     # minimal, low, medium, high, or "" to omit
+# timeout_seconds = 300         # default 300 local, 120 remote
+# retries = 2
+# max_calls = 200               # requests per run, retries included
+# cache_dir = ".speakeval-cache"   # "" turns the cache off
+# context_tokens = 4096         # the server's real context window

@@ -32,6 +32,7 @@ from .metrics.builtin._conversation_judge import GENERAL_FORMAT_LINE
 from .metrics.builtin.interruption_robustness import ANSWER_FIRST_LINE
 from .metrics.builtin.interruption_robustness import FIXES as IR_FIXES
 from .metrics.builtin.markup import MARKDOWN_LINE
+from .paths import ensure_parent
 
 # A general line, and the specific lines of which any one makes it unnecessary. The general
 # speakability line repeats the markdown line of the markup metric, and the rule metrics already
@@ -153,5 +154,6 @@ def format_addendum(lines: Sequence[dict[str, Any]]) -> str:
 
 
 def write_addendum(path: str | Path, lines: Sequence[dict[str, Any]]) -> None:
+    ensure_parent(path)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(format_addendum(lines))

@@ -37,7 +37,7 @@ uv run speakeval import INPUT --out FILE.jsonl
 uv run speakeval validate FILE.jsonl     # validate a log (built)
 uv run speakeval run FILE.jsonl          # score a log with rule and simulation metrics (built)
 uv run speakeval run FILE.jsonl --config run.toml --out reports/run.json
-                                         # exit 0 pass, 1 below threshold, 2 bad input
+                                         # exit 0 pass, 1 more than max_share_flagged flagged, 2 bad input
 uv run speakeval run FILE.jsonl --judge  # also use a model: conciseness_judge, speakability_judge
                                          # and undetermined cuts (local Ollama by default);
                                          # --allow-remote for other hosts
@@ -113,6 +113,9 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   `footnote_lines` from a compare report (no plotting library needed), `render` (matplotlib,
   imported only there)
 - `src/speakability_eval/cli.py`: `speakeval` entry point
+- `src/speakability_eval/paths.py`: `ensure_parent`, which every command that writes a file calls first
+  (`run --out` and `--addendum`, `compare`, `export-replay`, `import`, `replay` and its settings
+  file, `guard-check`, `chart`), so missing parent folders are created; `tests/test_output_paths.py`
 - `tests/test_importer.py`: `import`: each format, role variants, content parts, transcript
   separators, CSV quoting, CRLF, unicode, empty file, ids, sampling, redaction, the command, and
   every file of `examples/import/` imported, validated and run
@@ -142,7 +145,7 @@ The whole before and after experiment on real answers is in `docs/before-after-d
 - `README.md`: the short introduction for a first-time visitor (what it does, why check before adding voice (a table of four problems when text is spoken),
   install, a quickstart
   on `examples/` that needs no model, the metrics table, the chart, the demo finding, credits);
-  `docs/details.md` is the long reference that used to be the README (judges, Ollama, replay,
+  `docs/details.md` is the long reference (config key table, judges, Ollama, replay,
   compare, guard). Keep every README command runnable offline on `examples/`
 - `docs/images/before-after.png`: the chart of the held-out demo, a copy of `runs/chart.png`
   (`runs/` is ignored, `docs/images/` is tracked); regenerate it when `chart` changes
@@ -152,7 +155,10 @@ The whole before and after experiment on real answers is in `docs/before-after-d
   below
 - `CONTRIBUTING.md`: tests, trying the tool on one's own logs, contributing a log without private
   data (contributors must have the right to share it; points to the README privacy section), adding a metric; `.github/workflows/ci.yml`: ruff and pytest with uv on push and pull
-  request (Python 3.11 and 3.12, no secrets, no model calls)
+  request (Python 3.11, 3.12 and 3.13, no secrets, no model calls; also `uv build` and a listing of the wheel)
+- `docs/report-format.md`: the fields of the `run` and `compare` JSON reports
+- `examples/run.toml` (every config key, commented out at its default; a test loads it) and
+  `examples/judge.toml` (a local judge config)
 - `docs/prompt-notes.md`: template inputs, output shapes, audio assumptions
 - `docs/before-after-demo.md`: the exact commands for the experiment on real answers
 - `docs/limits.md`: "What the score does not capture": correctness against a source, dropped or
@@ -311,11 +317,13 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
   (4096; the server's context window, see "Ollama context size"). Rule and simulation metrics
   run by default; with `--judge` the two judge metrics do too. Judge metric ids in
   `metrics.enabled` without `--judge` are an error (exit 2).
-- Exit codes for `run`: 0 pass, 1 below threshold, 2 bad input (log, config, unreadable file,
+- Exit codes for `run`: 0 pass, 1 more than `max_share_flagged` of the turns flagged, 2 bad input (log, config, unreadable file,
   no assistant turns, or with `--judge` no turn scored at all because every metric was a judge
   and all were unscored). `validate` still exits 1 on an invalid log.
 - `run --addendum FILE` writes the voice-prompt lines (even when the run fails the gate); an
   unwritable path is exit 2.
+- The console lists five voice-prompt lines and, when the addendum holds more, says "... and N more
+  in the addendum".
 - Every report (console and JSON) says: "Scores are diagnostic and not validated against
   human listeners."
 - `list` and `table` entries in `elements` are not scored by `rich_elements`; `structure`
@@ -560,6 +568,9 @@ Rule metrics and `interruption_robustness` apply to assistant turns with text on
 - `spoken_seconds`: distributions (mean, median, p75, p90, max, total) before and after over
   the pairs scored on both sides, their differences, and how many turns got shorter or longer.
   `runs.before` and `runs.after` keep each log's own summary (all its turns, paired or not).
+- `fixed_turns`, `fixed_with_fact_change_turns` and the with-judges list hold every paired turn
+  where some metric became clean, so a turn can be listed while another metric still flags it;
+  each entry has `still_flagged` (flagged overall after, in that list's view). No count uses it.
 - `newly_flagged_turns`: turns flagged after and not before, with the metrics that changed and
   their scores, the before and after text excerpts and the guard status; a turn newly flagged
   only by a judge is marked `only_with_judges`. `fixed_turns` and
@@ -727,8 +738,8 @@ with a model, or replay them with your own script.
   REPORT is a `compare --out` file. Rows: the overall flagged share (any metric), the overall
   with judges when judges ran, then each metric with paired turns and something flagged before
   or after, each with its n. Metrics with paired turns but nothing flagged on either side are
-  not rows: one footnote line names them (`ChartData.quiet_metrics`). The x axis is labelled up
-  to the first tick at or above the largest bar. `--title` replaces the neutral default
+  not rows: one footnote line names them (`ChartData.quiet_metrics`). The x axis is labelled
+  across the whole plotted range. `--title` replaces the neutral default
   (`chart.DEFAULT_TITLE`); `--note` adds one footnote line after the others (the guard-adjustment
   disclosure for the held-out chart goes there). The before bar is the flagged share; the
   after bar has three parts: still flagged, no longer flagged with a suspected fact change

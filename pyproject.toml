@@ -6,7 +6,26 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 requires-python = ">=3.11"
+authors = [{ name = "Manthos" }]
+keywords = ["voice", "voice-agent", "chatbot", "speakability", "evaluation", "llm", "text-to-speech"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Text Processing :: Linguistic",
+]
 dependencies = ["pyyaml>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/manthos/chatbot-to-voice-eval"
+Repository = "https://github.com/manthos/chatbot-to-voice-eval"
+Issues = "https://github.com/manthos/chatbot-to-voice-eval/issues"
 
 [project.scripts]
 speakeval = "speakability_eval.cli:main"
@@ -18,7 +37,7 @@ chart = ["matplotlib>=3.8"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

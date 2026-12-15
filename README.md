@@ -1,13 +1,13 @@
 # chatbot-to-voice-eval
 
 An offline command-line tool that scores saved chatbot or text-agent answers for
-speakability, so you can see what would go wrong before the agent becomes a voice agent.
+speakability, so you can see what may go wrong before the agent becomes a voice agent.
 You give it a log of conversations; you get per-turn scores, a report and a suggested
 voice-prompt addendum.
 
 It does no audio work and never calls your live agent. It makes no network call unless you
 ask for a model (`--judge`, `replay`, `guard-check` without `--rules-only`), and then only to a
-local one unless you also pass `--allow-remote`.
+local one. Only `--allow-remote` sends text off your machine.
 
 **Scores are diagnostic and not validated against human listeners.**
 
@@ -22,7 +22,7 @@ You have a text agent that works, and now you want it to talk. Adding speech on 
 | "Your appointment is on 05/01/2026 at 14:30." | May 1 or January 5? The voice has to pick one |
 | Half a minute of detail in reply to a simple question | A listener cannot skim |
 
-Run this tool on your saved answers for a first look at how ready they are for voice: which answers to worry about, why, and which lines to try adding to your system prompt. Then compare before and after, including whether facts changed along the way. It is a starting point, not a replacement for testing with real voice and real listeners. It reads its own JSONL format, and `speakeval import` converts an OpenAI-style export, a plain-text transcript or a CSV into it (see [Your own logs](#your-own-logs)).
+Run this tool on your saved answers for a first look at which answers are likely to be hard to follow when spoken: which answers to worry about, why, and which lines to try adding to your system prompt. Then compare before and after, including whether facts changed along the way. It is a starting point, not a replacement for testing with real voice and real listeners. It reads its own JSONL format, and `speakeval import` converts an OpenAI-style export, a plain-text transcript or a CSV into it (see [Your own logs](#your-own-logs)).
 
 ## Install
 
@@ -33,6 +33,9 @@ git clone https://github.com/manthos/chatbot-to-voice-eval && cd chatbot-to-voic
 uv sync
 uv sync --extra chart      # only for `speakeval chart`
 ```
+
+The repository and the distribution are `chatbot-to-voice-eval`, the Python package is
+`speakability_eval`, and the command is `speakeval`.
 
 ## Quickstart
 
@@ -47,11 +50,26 @@ uv run speakeval guard-check --rules-only
 uv run speakeval chart reports/cmp.json --out reports/chart.png --answering-model example
 ```
 
-`run` prints a summary and exits 0 when at most 25% of turns are flagged, 1 when more are, and
-2 on bad input. A turn is flagged when any metric scores under its threshold (default 0.75).
+`run` prints a summary and exits 0 when at most 25% of turns are flagged, 1 when more than 25%
+are, and 2 on bad input. A turn is flagged when any metric scores under its threshold (default
+0.75). The 25% is a judgement call, not a standard: set `max_share_flagged` in a config
+(`examples/run.toml` lists every key) for your own data.
 `reports/addendum.txt` holds the suggested lines to add to a voice prompt. A log is JSONL, one
 message per line: `conversation_id`, `role` (`user` or `assistant`), `text`, and optionally
 `timestamp`, `language`, `elements`.
+
+## With a model (optional)
+
+The judges and `guard-check` can use a model; by default a local one, and nothing leaves your machine.
+
+```bash
+# install Ollama (https://ollama.com), then:
+ollama pull qwen3:4b-instruct
+# raise the context window with a Modelfile: see docs/details.md, "Raise Ollama's context size"
+uv run speakeval run examples/sample.jsonl --judge --config examples/judge.toml
+```
+
+Details, the Modelfile and the config keys are in [docs/details.md](docs/details.md#judges---judge-off-by-default).
 
 ## Privacy and your data
 
@@ -104,7 +122,7 @@ the rules.
 | `numbers_dates_units` | rule | ISO and slash dates, ranges, 24-hour times, unit abbreviations, long numbers |
 | `spoken_duration` | rule | answers and sentences that take too long to say |
 | `interruption_robustness` | simulation | what a listener takes away if the voice is cut off (a yes before its condition, an action before its warning) |
-| `conciseness_judge`, `speakability_judge` | model, `--judge` only | two prompts adapted from EVA-Bench, run by a local model by default |
+| `conciseness_judge`, `speakability_judge` | model, `--judge` only | two prompts vendored unchanged from EVA-Bench, run by a local model by default |
 
 Rules are English-only regex heuristics. Details, config keys and the judges are in
 [docs/details.md](docs/details.md).
@@ -114,8 +132,9 @@ Rules are English-only regex heuristics. Details, config keys and the judges are
 `compare` scores two logs with one config, pairs the turns, and reports the flagged share
 before and after. Next to it, a correctness guard checks the pair for numbers, times, dates,
 codes, negations and conditions that disappeared or changed, so a rewrite that "fixes"
-speakability by dropping facts does not look like a win. A turn the guard suspects is counted
-apart, never as a clean fix.
+speakability by dropping facts is less likely to look like a win when what it drops is a number,
+time, date, code, negation or condition. A turn the guard suspects is counted apart, never as a
+clean fix.
 
 ![Flagged share before and after on 30 held-out questions](docs/images/before-after.png)
 
@@ -127,7 +146,9 @@ again with the voice-prompt lines the tool suggested from a separate set of dev 
 added to its system message.
 
 Without the lines, 11 of 30 answers were flagged. With them, 2 were, but for 8 of the 9 that
-stopped being flagged the guard rules suspect a changed fact. One example: asked what it would
+stopped being flagged the guard rules suspect a changed fact (suspected, not confirmed: some are
+real losses, for example a dropped 10-character password minimum, and some are dropped side
+remarks). One example: asked what it would
 cost to cancel with 4 months left on a contract at $10 a month, the first run said $40; the
 second said "it would cost $10". The answer got shorter and easier to say, and the amount was
 wrong.
@@ -144,11 +165,12 @@ they are not validated against human listeners. See [docs/limits.md](docs/limits
 
 ## Credits and related work
 
+No endorsement by or affiliation with the authors of the works listed here is implied.
+
 - [EVA-Bench](https://github.com/ServiceNow/eva) (arXiv 2605.13841, MIT): the two judge
-  prompts (`conciseness`, `speakability`) are vendored from it, text unchanged; see
-  `THIRD_PARTY_NOTICES`. EVA-Bench evaluates live voice agents; this tool is complementary,
-  works on saved text, and no endorsement by or affiliation with EVA-Bench or its authors is
-  implied.
+  prompts (`conciseness`, `speakability`) are vendored unchanged from it; see
+  `THIRD_PARTY_NOTICES`. EVA-Bench evaluates live voice agents; this tool is complementary and
+  works on saved text.
 - NAVER LABS Europe, "Ready to Speak" (arXiv 2609.01246): related work on adapting text answers
   for speech.
 - [ai-voice-agent-lab](https://github.com/manthos/ai-voice-agent-lab): a companion project.

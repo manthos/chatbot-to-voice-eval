@@ -431,6 +431,19 @@ def _turn_entry(
     }
 
 
+def _still_flagged(
+    ta: dict[str, Any], metrics: Sequence[dict[str, str]], config: RunConfig, rules_only: bool
+) -> bool:
+    """Whether the after turn is flagged overall, by any metric scored on it in this view."""
+    for m in metrics:
+        result = ta["metrics"].get(m["id"])
+        if result is None or (rules_only and m["kind"] == "judge"):
+            continue
+        if _flagged(result, m["kind"], config.threshold(m["id"]), rules_only):
+            return True
+    return False
+
+
 def compare_messages(
     before: Sequence[Message],
     after: Sequence[Message],
@@ -482,6 +495,7 @@ def compare_messages(
         went_clean = [m for m in entry["metrics"] if m["became"] == "clean"]
         if not went_clean:
             continue
+        entry["still_flagged"] = _still_flagged(ta, metrics, config, True)
         (blocked_turns if _blocks_fix(g, with_model=False) else fixed_turns).append(entry)
     blocked_with_judges = None
     if judging:  # fixed in the with-judges view, but a rule or the model suspects a fact change
@@ -491,6 +505,7 @@ def compare_messages(
             if _blocks_fix(g, with_model=True) and any(
                 m["became"] == "clean" for m in entry["metrics"]
             ):
+                entry["still_flagged"] = _still_flagged(ta, metrics, config, False)
                 blocked_with_judges.append(entry)
 
     per_metric = _metric_rows(pairs, guards, metrics, config)

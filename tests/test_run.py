@@ -237,7 +237,8 @@ def test_exit_2_on_bad_input(tmp_path, capsys):
     assert main(["run", good, "--config", str(cfg)]) == 2
     assert "unknown metric 'nope'" in capsys.readouterr().err
     assert main(["run", good, "--config", str(tmp_path / "none.toml")]) == 2
-    assert main(["run", good, "--out", str(tmp_path / "no_dir" / "r.json")]) == 2
+    (tmp_path / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
+    assert main(["run", good, "--out", str(tmp_path / "blocker" / "r.json")]) == 2
 
 
 def test_merged_assistant_messages_are_scored_as_one_turn(tmp_path):
@@ -253,3 +254,25 @@ def test_merged_assistant_messages_are_scored_as_one_turn(tmp_path):
     assert turn["source_lines"] == [2, 3]
     ev = turn["metrics"]["urls_and_codes"]["evidence"][0]
     assert turn["text"][ev["start"] : ev["end"]] == "www.example.com"
+
+
+def test_summary_says_how_many_more_lines_the_addendum_holds():
+    from speakability_eval.runner import format_summary
+
+    report = {"suggested_voice_prompt": [{"line": f"Line {i}", "turns": 1} for i in range(7)]}
+    # only the voice-prompt block is read here; build the rest from a real run
+    from pathlib import Path
+
+    from speakability_eval.config import load_config
+    from speakability_eval.runner import run_messages
+    from speakability_eval.schema import load_log
+
+    real = run_messages(
+        load_log(str(Path(__file__).parents[1] / "examples" / "sample.jsonl")), load_config(None)
+    )
+    real["suggested_voice_prompt"] = report["suggested_voice_prompt"]
+    text = format_summary(real)
+    assert "  - Line 4" in text and "Line 5" not in text
+    assert "... and 2 more in the addendum" in text
+    real["suggested_voice_prompt"] = report["suggested_voice_prompt"][:5]
+    assert "more in the addendum" not in format_summary(real)

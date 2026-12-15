@@ -127,7 +127,8 @@ def test_an_unwritable_addendum_path_is_exit_2(tmp_path, capsys):
         {"conversation_id": "c", "role": "assistant", "text": "Hello there."},
     ]
     log.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-    assert main(["run", str(log), "--addendum", str(tmp_path / "nodir" / "a.txt")]) == 2
+    (tmp_path / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
+    assert main(["run", str(log), "--addendum", str(tmp_path / "blocker" / "a.txt")]) == 2
     assert "cannot write" in capsys.readouterr().err
 
 

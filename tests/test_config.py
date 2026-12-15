@@ -73,3 +73,14 @@ def test_bad_toml(tmp_path):
     f.write_text("[run\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="invalid TOML"):
         load_config(f)
+
+
+def test_example_configs_load():
+    from pathlib import Path
+
+    from speakability_eval.config import load_config
+
+    examples = Path(__file__).parents[1] / "examples"
+    load_config(str(examples / "run.toml"))
+    judge = load_config(str(examples / "judge.toml"))
+    assert judge.llm.context_tokens == 16384

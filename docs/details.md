@@ -1,19 +1,11 @@
 # Details
 
-The full reference that used to be the README: interruption robustness, judges, replay, compare and the guard. The short introduction is in [../README.md](../README.md).
+The long reference: interruption robustness, judges, replay, compare, the guard and `import`. The short introduction is in [../README.md](../README.md); the fields of the JSON reports are in [report-format.md](report-format.md).
 
-An offline command-line tool that checks saved chatbot or text-agent answers
-for speakability, before the agent becomes a voice agent. It reads a JSONL log
-and produces per-turn scores, a report and suggested voice-prompt lines.
-It does no audio work and never calls a live agent. It calls a model only when you
-pass `--judge` (see below).
-
-Status: rule metrics (markup, URLs and codes, lists and tables, visual
-references, rich elements, numbers and dates, spoken duration) and one
-simulation metric (`interruption_robustness`) are built, with an optional
-wrong-takeaway judge for cuts the rules cannot decide, two optional conversation
-judges, and `compare` for a log before and after a change, with a check that the facts
-survived. Scores are diagnostic and not validated against human listeners.
+Scores are diagnostic and not validated against human listeners. The tool reads a JSONL log of saved
+answers and never calls a live agent. It makes no network call unless you ask for a model with
+`--judge`, `replay` or `guard-check` (without `--rules-only`); that model is a local one unless
+you also pass `--allow-remote`, and only `--allow-remote` sends text off the machine.
 
 ## Quick start
 
@@ -21,7 +13,7 @@ survived. Scores are diagnostic and not validated against human listeners.
 uv sync
 uv run speakeval validate examples/sample.jsonl
 uv run speakeval run examples/sample.jsonl
-uv run speakeval run examples/sample.jsonl --config run.toml --out reports/run.json
+uv run speakeval run examples/sample.jsonl --config examples/run.toml --out reports/run.json
 uv run speakeval run examples/sample.jsonl --addendum addendum.txt
 uv run speakeval compare examples/before.jsonl examples/after.jsonl
 uv run speakeval export-replay examples/before.jsonl --out questions.jsonl
@@ -30,11 +22,48 @@ uv run ruff check .
 ```
 
 `run` prints a summary and exits 0 when the share of flagged turns is within
-the limit (default 25%), 1 when it is above, and 2 on bad input. A turn is
-flagged when any metric scores below its threshold (default 0.75). `--out`
-writes the full JSON report: every metric result with evidence offsets, the
-distributions, the worst turns and the suggested voice-prompt lines. All
-config keys are listed in `src/speakability_eval/config.py`.
+the limit (default 25%), 1 when more than `max_share_flagged` of the turns are
+flagged, and 2 on bad input. A turn is flagged when any metric scores below its
+threshold (default 0.75). `--out` writes the full JSON report: every metric
+result with evidence offsets, the distributions, the worst turns and the
+suggested voice-prompt lines (fields in [report-format.md](report-format.md)).
+The 25% is a judgement call: set it for your own data. `run` prints five
+voice-prompt lines and says how many more the addendum holds.
+
+### Config keys
+
+`--config FILE` takes a TOML file; every key is optional, and unknown sections and keys are
+errors. [`examples/run.toml`](../examples/run.toml) lists them all, commented out at their
+defaults; [`examples/judge.toml`](../examples/judge.toml) is a small config for local judges.
+
+| Section | Key | Default | Meaning |
+| --- | --- | --- | --- |
+| `[run]` | `max_share_flagged` | 0.25 | exit 1 when more than this share of turns is flagged |
+| | `worst_turns` | 5 | worst turns listed in the report |
+| | `judges_decide_exit` | false | the exit code uses the share with judges |
+| `[spoken_duration]` | `words_per_minute` | 150 | speaking rate for the seconds estimate |
+| | `max_turn_seconds` | 20 | free allowance per turn |
+| | `max_sentence_words` | 30 | longer spoken sentences are flagged |
+| `[interruption_robustness]` | `cut_points` | sentence, clause, list_item, first_number, conclusion, seconds | where the voice is cut |
+| | `seconds` | 2, 4, 6, 10 | cuts after this much speech |
+| | `word_boundaries` | false | also cut after every word |
+| | `stop_lag_seconds` | 0.8 | words still spoken after the cut |
+| `[metrics]` | `enabled` | all rule and simulation metrics | metric ids to run (judge ids need `--judge`) |
+| `[weights]` | metric id | 1.0 | weight in the secondary turn score |
+| `[thresholds]` | metric id | 0.75 (`conciseness_judge` 0.5) | a turn is flagged under it |
+| `[judge]` | `max_turns` | all | judge a seeded sample of turns |
+| | `seed` | 20260101 | picks the sample |
+| `[llm]` | `base_url` | `http://localhost:11434/v1` | any OpenAI-compatible chat endpoint |
+| | `model` | `qwen3:4b-instruct` | the model |
+| | `api_key_env` | none | NAME of an environment variable holding the key |
+| | `reasoning_effort` | `none` | or minimal, low, medium, high, `""` to omit |
+| | `timeout_seconds` | 300 local, 120 remote | wait per reply |
+| | `retries` | 2 | extra attempts |
+| | `max_calls` | 200 | requests per run, retries included |
+| | `cache_dir` | `.speakeval-cache` | `""` turns the cache off |
+| | `context_tokens` | 4096 | the server's real context window |
+
+`[llm]` is used by `--judge`, `replay` and `guard-check` only.
 
 ## Interruption robustness ("key facts first")
 
@@ -61,7 +90,11 @@ A heard yes or no is never marked safe while a later condition, negation or
 reversal has not been heard: the cut is risky when a rule decides it and
 undetermined otherwise.
 
-### Judges (`--judge`, off by default)
+This is a text simulation. It does not measure real barge-in, whether people
+actually interrupt at these points, or speech-recognition errors. Timing
+uses the same words-per-minute estimate as `spoken_duration`.
+
+## Judges (`--judge`, off by default)
 
 `speakeval run FILE.jsonl --judge` also uses a language model, in three ways:
 
@@ -110,6 +143,7 @@ PARAMETER num_ctx 16384
 ```
 
 ```bash
+ollama pull qwen3:4b-instruct
 ollama create qwen3-4b-instruct-16k -f Modelfile
 ```
 
@@ -123,10 +157,6 @@ before anything is sent (a heuristic, not a guarantee). Replies are cached in
 `.speakeval-cache/`, which is git-ignored and may hold fragments of your
 answers. Ratings and verdicts are one small model's opinion and are not validated against
 human listeners.
-
-This is a text simulation. It does not measure real barge-in, whether people
-actually interrupt at these points, or speech-recognition errors. Timing
-uses the same words-per-minute estimate as `spoken_duration`.
 
 ## Answers from a model, and a chart
 
@@ -159,10 +189,15 @@ no longer flagged with none suspected (the middle part is never counted as an im
 the spoken-seconds distributions before and after; and the newly flagged turns. A metric counts for
 a pair only when both sides scored it. Exit code 0 means the comparison ran, 2 bad input.
 
+`fixed_turns` and `fixed_with_fact_change_turns` in the JSON list every turn where some metric
+became clean, so a turn can appear there while another metric still flags it; each entry has
+`still_flagged` to say so. The counts only treat turns that are no longer flagged by any metric
+as fixed ([report-format.md](report-format.md)).
+
 With `--judge` each log gets its own client built from the same `[llm]` settings (so each has
 its own `max_calls` cap, and a compare can send up to three times the cap) and a third client
 does the fact check; replies are cached, so a repeated compare costs nothing. Without `--judge`
-nothing leaves the machine.
+`compare` makes no network call.
 
 One run on each side shows no causal effect, and replaying the same user messages against a
 changed agent only approximates a multi-turn conversation, since later user messages were
@@ -206,7 +241,10 @@ of how they were made: equivalent rewrites (the same fact in another written or 
 list turned into a sentence, a link left out) that must pass, and real changes (another number,
 a dropped step or warning, a swapped name) that must be caught. Nobody labels anything. It
 prints, for the rules, the model and both together, the false alarms, the misses and the failed
-calls. It measures the guard on these pairs with your model only.
+calls. It measures the guard on these pairs with your model only. The rules alone show 0 false
+alarms on them by design: a test enforces it on pairs written alongside the rules. That is a
+design constraint, not a measured rate; on real answers the rules do give false alarms (see
+[limits.md](limits.md)).
 
 ### Voice-prompt addendum
 

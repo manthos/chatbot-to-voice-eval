@@ -37,6 +37,7 @@ from .llm import (
     LLMUnavailable,
     check_prompt_tokens,
 )
+from .paths import ensure_parent
 from .schema import LogValidationError, group_conversations, load_log
 
 KNOWLEDGE_HEADING = "Knowledge base:"
@@ -207,6 +208,7 @@ def replay(
     OSError when it cannot be written. A failed turn leaves its conversation out of the file
     (so the next run asks again); an endpoint that is down or a spent call cap ends the run."""
     path = Path(out)
+    ensure_parent(path)
     say = progress or (lambda _line: None)
     if path.exists() and path.stat().st_size > 0:
         done = _existing(path, questions, config_fingerprint)

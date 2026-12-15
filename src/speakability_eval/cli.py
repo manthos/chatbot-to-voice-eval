@@ -25,6 +25,7 @@ from .guard_judge import FactCheckJudge
 from .importer import FORMATS, ImportFormatError, import_file
 from .importer import format_result as format_import
 from .llm import LLMError, make_client
+from .paths import ensure_parent
 from .replay import format_replay, replay_rows
 from .runner import format_summary, run_messages
 from .schema import LogValidationError, group_conversations, load_log
@@ -70,6 +71,7 @@ def _write_outputs(args: argparse.Namespace, report: dict) -> bool:
     """Write the JSON report (--out) and the voice-prompt lines (--addendum)."""
     try:
         if args.out:
+            ensure_parent(args.out)
             with open(args.out, "w", encoding="utf-8") as fh:
                 json.dump(report, fh, indent=2, ensure_ascii=False)
                 fh.write("\n")
@@ -141,6 +143,7 @@ def _export_replay(args: argparse.Namespace) -> int:
     text = format_replay(rows)
     if args.out:
         try:
+            ensure_parent(args.out)
             with open(args.out, "w", encoding="utf-8") as fh:
                 fh.write(text)
         except OSError as exc:
@@ -171,6 +174,7 @@ def _guard_check(args: argparse.Namespace) -> int:
     report = run_check(build_pairs(), model)
     if args.out:
         try:
+            ensure_parent(args.out)
             with open(args.out, "w", encoding="utf-8") as fh:
                 json.dump(report, fh, indent=2, ensure_ascii=False)
                 fh.write("\n")
@@ -362,18 +366,30 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser(
         "run",
         help="score a log with the rule and simulation metrics",
-        description="Exit 0 on pass, 1 when below threshold, 2 on bad input. The flagged share "
-        "without judges decides unless run.judges_decide_exit is set in the config.",
+        description="Scores each assistant turn of a log and flags the turns where a metric scores "
+        "under its threshold. Exit 0 when at most max_share_flagged (default 0.25) of the turns "
+        "are flagged, 1 when more than that are, 2 on bad input. The flagged share without "
+        "judges decides unless run.judges_decide_exit is set in the config.",
     )
-    r.add_argument("log")
-    r.add_argument("--config", help="TOML file selecting metrics, weights and thresholds")
+    r.add_argument(
+        "log",
+        help="a JSONL log, one message per line: conversation_id, role (user or assistant), "
+        "text (see `speakeval import` for other formats)",
+    )
+    r.add_argument(
+        "--config",
+        help="a TOML file with any of the sections run, judge, spoken_duration, "
+        "interruption_robustness, llm, metrics, weights, thresholds (all optional; "
+        "examples/run.toml lists the keys)",
+    )
     r.add_argument("--out", help="write the full JSON report here")
     r.add_argument(
         "--judge",
         action="store_true",
         help="also use a language model: the judge metrics (conciseness_judge, "
         "speakability_judge) and the wrong-takeaway check on undetermined cuts (off by default; "
-        "endpoint and model come from [llm] in the config, default a local Ollama server)",
+        "endpoint and model come from [llm] in the config, default a local Ollama server; "
+        "only --allow-remote sends text off this machine)",
     )
     r.add_argument(
         "--allow-remote",

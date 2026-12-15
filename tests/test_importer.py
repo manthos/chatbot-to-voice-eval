@@ -661,7 +661,8 @@ def test_cli_errors_exit_2_and_write_nothing(tmp_path, capsys):
     assert "cannot read" in capsys.readouterr().err
     good = tmp_path / "g.txt"
     good.write_text("User: a\nBot: b\n")
-    assert main(["import", str(good), "--out", str(tmp_path / "no" / "dir.jsonl")]) == 2
+    (tmp_path / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
+    assert main(["import", str(good), "--out", str(tmp_path / "blocker" / "dir.jsonl")]) == 2
     assert "cannot write" in capsys.readouterr().err
     assert main(["import", str(good), "--out", str(out), "--seed", "3"]) == 2
     assert "--seed needs --sample" in capsys.readouterr().err

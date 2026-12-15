@@ -636,7 +636,8 @@ def test_cli_errors_are_exit_2(tmp_path, capsys):
     for argv, message in cases:
         assert cli.main(["compare", *map(str, argv)]) == 2
         assert message in capsys.readouterr().err
-    assert cli.main(["compare", good, good, "--out", str(tmp_path / "x" / "o.json")]) == 2
+    (tmp_path / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
+    assert cli.main(["compare", good, good, "--out", str(tmp_path / "blocker" / "o.json")]) == 2
     assert "cannot write" in capsys.readouterr().err
 
 
@@ -685,3 +686,31 @@ def test_no_link_line_when_links_did_not_change():
     r = compare(one(CLEAN), one(CLEAN + " Thanks."))
     assert r["correctness_guard"]["link_changes"] == []
     assert "links removed" not in format_comparison(r)
+
+
+def test_fixed_entries_say_whether_the_turn_is_still_flagged():
+    from pathlib import Path
+
+    from speakability_eval.cli import main as cli_main
+
+    examples = Path(__file__).parents[1] / "examples"
+    import json
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "c.json"
+        assert (
+            cli_main(
+                [
+                    "compare",
+                    str(examples / "before.jsonl"),
+                    str(examples / "after.jsonl"),
+                    "--out",
+                    str(out),
+                ]
+            )
+            == 0
+        )
+        report = json.loads(out.read_text(encoding="utf-8"))
+    entries = report["fixed_turns"] + report["fixed_with_fact_change_turns"]
+    assert entries and all(isinstance(e["still_flagged"], bool) for e in entries)

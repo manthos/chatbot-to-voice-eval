@@ -22,6 +22,7 @@ from typing import Any
 
 from . import scoring
 from .llm import redact_counted
+from .paths import ensure_parent
 from .schema import LogValidationError, iter_messages
 
 FORMATS = ("auto", "openai", "transcript", "csv", "jsonl")
@@ -969,6 +970,7 @@ def import_file(
     if os.path.exists(out) and os.path.samefile(path, out):
         raise ImportFormatError(path, None, "--out is the input file: choose another output path")
     lines, result = convert(text, path, fmt=fmt, cols=cols, redact=redact, sample=sample, seed=seed)
+    ensure_parent(out)
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
     return result

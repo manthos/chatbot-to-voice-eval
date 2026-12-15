@@ -10,11 +10,11 @@ uv run ruff check . && uv run ruff format --check .
 
 Tests never touch the network or a model: `tests/conftest.py` makes any socket use fail, and
 model calls go through a fake client. CI (`.github/workflows/ci.yml`) runs the same commands on
-Python 3.11 and 3.12 with no secrets.
+Python 3.11, 3.12 and 3.13 with no secrets, and builds the wheel.
 
 ## Try the tool on your own logs
 
-Everything runs on your machine; nothing is sent anywhere unless you pass `--judge`.
+Everything runs on your machine; a model is used only with `--judge` (and `replay`, `guard-check`), a local one by default, and only `--allow-remote` sends text off your machine.
 
 ```bash
 uv run speakeval import my-export.json --out data/private/log.jsonl   # or .txt, .csv
@@ -50,7 +50,7 @@ A metric is a class with `id`, `version`, `kind` (`rule`, `judge` or `simulation
 1 best; flags; evidence spans; an optional `suggested_fix`).
 
 1. Put it in `src/speakability_eval/metrics/builtin/` (copy a small one such as
-   `visual_references.py`) and register it where the other built-ins are.
+   `visual_references.py`). Built-in metrics are found automatically: drop the file there.
 2. Put its penalties and thresholds in `src/speakability_eval/scoring.py`.
 3. Write `tests/test_<metric>.py` with false-positive traps and evidence-offset checks, as the
    existing rule metrics do.

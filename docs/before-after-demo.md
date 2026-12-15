@@ -9,7 +9,7 @@ is audio, and the scores are diagnostic and not validated against human listener
 
 | File | What it is |
 |---|---|
-| `system.txt` | an ordinary text-chat support agent prompt; it asks for no format and no bad answers |
+| `system.txt` | an ordinary text-chat support agent prompt; it says nothing about format or length |
 | `knowledge.txt` | one short invented knowledge base (Quillmere Home Internet), example domains only |
 | `dev.jsonl` | 30 questions (`dev-01` to `dev-30`): the addendum is made from these |
 | `heldout.jsonl` | 30 other questions (`heldout-01` to `heldout-30`): the chart is made from these |
@@ -40,8 +40,8 @@ mkdir -p runs              # git-ignored, like the cache
 `answer.toml` selects the model that writes the answers (the `[llm]` keys are in
 `src/speakability_eval/config.py`; a local Ollama server is the default). The system message
 holds the knowledge base, so the prompt is about 1,300 tokens before the question and the
-default window of 4096 is enough for `replay`; the judges need a larger one (CLAUDE.md, "Ollama
-context size"). Set `context_tokens` to the server's real window.
+default window of 4096 is enough for `replay`; the judges need a larger one ([details.md](details.md#judges---judge-off-by-default), "Raise
+Ollama's context size"). Set `context_tokens` to the server's real window.
 
 ```toml
 # answer.toml
@@ -80,10 +80,12 @@ uv run speakeval replay examples/support/heldout.jsonl \
 uv run speakeval compare runs/heldout-before.jsonl runs/heldout-after.jsonl --out runs/compare.json
 
 # 6. Chart the held-out result
-uv run speakeval chart runs/compare.json --out runs/chart.png
+uv run speakeval chart runs/compare.json --out runs/chart.png \
+  --title "Fewer voice flags, but most come with a suspected fact change" \
+  --note "Guard rules were adjusted after these results were seen."
 ```
 
-`run` exits 1 when more than 25% of the turns are flagged, which is likely on plain chat answers.
+`run` exits 1 when more than 25% of the turns are flagged (`max_share_flagged`), which is likely on plain chat answers.
 It still writes the report and the addendum. In a script, do not stop on that exit code.
 
 ## What each step does

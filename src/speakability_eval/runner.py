@@ -435,6 +435,9 @@ def format_summary(report: dict[str, Any], top_fixes: int = 5) -> str:
     if report["suggested_voice_prompt"]:
         out += ["", "Suggested voice-prompt lines (most frequent first)"]
         out += [f"  - {x['line']}" for x in report["suggested_voice_prompt"][:top_fixes]]
+        extra = len(report["suggested_voice_prompt"]) - top_fixes
+        if extra > 0:
+            out.append(f"  ... and {extra} more in the addendum")
     out += ["", "PASS" if s["passed"] else "FAIL: " + "; ".join(s["fail_reasons"])]
     return "\n".join(out)
 

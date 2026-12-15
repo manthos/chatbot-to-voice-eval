@@ -375,7 +375,8 @@ def test_cli_bad_input(files, fake_client, capsys):
     argv = command(files, "--addendum", str(files / "missing.txt"))
     assert main(argv) == 2
     argv = command(files)
-    argv[argv.index("--out") + 1] = str(files / "no" / "dir" / "a.jsonl")
+    (files / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
+    argv[argv.index("--out") + 1] = str(files / "blocker" / "a.jsonl")
     assert main(argv) == 2 and "cannot write" in capsys.readouterr().err
     assert fake_client["client"].calls == []
 

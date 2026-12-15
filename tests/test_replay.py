@@ -99,8 +99,16 @@ def test_cli_errors(tmp_path, capsys):
     )
     assert main(["export-replay", str(only_users)]) == 2
     assert "no conversation has an assistant answer" in capsys.readouterr().err
+    (tmp_path / "blocker").write_text("x", encoding="utf-8")  # a file cannot hold a folder
     assert (
-        main(["export-replay", str(EXAMPLES / "before.jsonl"), "--out", str(tmp_path / "x" / "y")])
+        main(
+            [
+                "export-replay",
+                str(EXAMPLES / "before.jsonl"),
+                "--out",
+                str(tmp_path / "blocker" / "y"),
+            ]
+        )
         == 2
     )
     assert "cannot write" in capsys.readouterr().err
